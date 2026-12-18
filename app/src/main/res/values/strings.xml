@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">استراق</string>
+    <string name="hero_subtitle">ISTRAQ • ADAPTIVE LIVE AI</string>
+    <string name="hero_tagline">مساعد صوتي فائق السرعة لالتقاط الأسئلة فوق البث المباشر</string>
+    <string name="tile_label">استراق</string>
+    <string name="tile_subtitle_active">الزر العائم يعمل</string>
+    <string name="tile_subtitle_inactive">إيقاف</string>
+    <string name="notif_channel_name">الزر العائم - استراق</string>
+    <string name="notif_channel_desc">خدمة المساعد الصوتي العائم فوق التطبيقات</string>
+    <string name="notif_title">استراق يعمل فوق التطبيقات</string>
+    <string name="notif_text">اضغط الزر العائم لتسجيل السؤال</string>
+    <string name="pill_idle">🎙️ اسأل</string>
+    <string name="pill_recording">إرسال</string>
+    <string name="pill_sending">ثوانٍ...</string>
+    <string name="status_sending">جاري استخراج الإجابة...</string>
+    <string name="status_copied">✓ نُسخ</string>
+    <string name="status_alert">تنبيه</string>
+    <string name="action_copy">نسخ</string>
+    <string name="action_no_hamza">بلا همزات</string>
+    <string name="action_with_hamza">مع همزات</string>
+    <string name="action_new_round">جولة جديدة</string>
+    <string name="action_hide">إخفاء</string>
+    <string name="permissions_missing_toast">يرجى منح صلاحية الميكروفون والظهور فوق التطبيقات أولاً</string>
+    <string name="mic_start_failed">تعذر بدء تسجيل الميكروفون</string>
+    <string name="audio_empty_error">لم يتم التقاط صوت واضح، حاول مجدداً</string>
+    <string name="empty_response_error">لم يتم استلام إجابة</string>
+</resources>
