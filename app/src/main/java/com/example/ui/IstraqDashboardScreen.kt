@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
@@ -54,6 +56,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -84,6 +88,7 @@ import com.example.R
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ThinkingMode
 import com.example.domain.usecase.ManageSessionContextUseCase
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -101,10 +106,11 @@ fun IstraqDashboardScreen(
     onImportFileClick: () -> Unit,
     onSelectMode: (String) -> Unit,
     onToggleHamza: () -> Unit,
+    onToggleGoogleSearch: () -> Unit,
     onClearLearnedTopics: () -> Unit,
     onClearHistory: () -> Unit,
     onCopyHistoryItem: (String) -> Unit,
-    onSaveApiSettings: (String, String) -> Unit,
+    onSaveApiSettings: (String, String, Boolean, ThinkingMode) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -145,7 +151,9 @@ fun IstraqDashboardScreen(
                         onRequestOverlayPermission = onRequestOverlayPermission,
                         onImportFileClick = onImportFileClick,
                         onToggleHamza = onToggleHamza,
+                        onToggleGoogleSearch = onToggleGoogleSearch,
                         onOpenKnowledge = { showKnowledgeSheet = true },
+                        onOpenSettings = { showSettingsSheet = true },
                     )
 
                     LargeHistorySection(
@@ -210,8 +218,10 @@ fun IstraqDashboardScreen(
                     ApiSettingsSheetContent(
                         currentApiKey = uiState.apiKey,
                         currentModelName = uiState.modelName,
-                        onSave = { key, model ->
-                            onSaveApiSettings(key, model)
+                        currentUseGoogleSearch = uiState.useGoogleSearch,
+                        currentThinkingMode = uiState.thinkingMode,
+                        onSave = { key, model, useSearch, thinkingMode ->
+                            onSaveApiSettings(key, model, useSearch, thinkingMode)
                             showSettingsSheet = false
                             scope.launch {
                                 snackbarHostState.showSnackbar("تم حفظ الإعدادات")
@@ -316,7 +326,9 @@ private fun PrimaryControlBlock(
     onRequestOverlayPermission: () -> Unit,
     onImportFileClick: () -> Unit,
     onToggleHamza: () -> Unit,
+    onToggleGoogleSearch: () -> Unit,
     onOpenKnowledge: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -471,6 +483,91 @@ private fun PrimaryControlBlock(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Surface(
+                onClick = onToggleGoogleSearch,
+                shape = MaterialTheme.shapes.small,
+                color = if (uiState.useGoogleSearch) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.useGoogleSearch) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier
+                    .weight(1.618f)
+                    .height(50.dp)
+                    .testTag("google_search_toggle"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = if (uiState.useGoogleSearch) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (uiState.useGoogleSearch) "بحث Google: مفعّل" else "بحث Google: متوقف",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (uiState.useGoogleSearch) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenSettings,
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .testTag("thinking_mode_badge"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = uiState.thinkingMode.labelAr,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         if (uiState.learnedTopics.isNotEmpty() || uiState.manualTopic != PreferencesSnapshot.MODE_AUTO) {
             Row(
                 modifier = Modifier
@@ -614,6 +711,15 @@ private fun LargeHistorySection(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (item.heard.isNotBlank()) {
+                                Text(
+                                    text = "المسموع: ${item.heard}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -827,23 +933,39 @@ private fun LearnedTopicsSheetContent(
 private fun ApiSettingsSheetContent(
     currentApiKey: String,
     currentModelName: String,
-    onSave: (String, String) -> Unit,
+    currentUseGoogleSearch: Boolean,
+    currentThinkingMode: ThinkingMode,
+    onSave: (String, String, Boolean, ThinkingMode) -> Unit,
 ) {
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var modelInput by remember(currentModelName) { mutableStateOf(currentModelName) }
+    var useGoogleSearchInput by remember(currentUseGoogleSearch) { mutableStateOf(currentUseGoogleSearch) }
+    var thinkingModeInput by remember(currentThinkingMode) { mutableStateOf(currentThinkingMode) }
     var showKey by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(start = 21.dp, end = 21.dp, bottom = 34.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(
-            text = "إعدادات النموذج",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "إعدادات النموذج والبحث",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "v2.0",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
         Text(
             text = if (currentApiKey.isBlank()) {
@@ -854,6 +976,107 @@ private fun ApiSettingsSheetContent(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
         )
+
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(
+                1.dp,
+                if (useGoogleSearchInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "البحث المباشر في Google",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "التحقق اللحظي من الحقائق مع تراجع تلقائي عند الحاجة",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = useGoogleSearchInput,
+                    onCheckedChange = { useGoogleSearchInput = it },
+                    modifier = Modifier.testTag("settings_google_search_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "مستوى التفكير والفهم",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThinkingMode.entries.forEach { mode ->
+                    val selected = thinkingModeInput == mode
+                    Surface(
+                        onClick = {
+                            thinkingModeInput = mode
+                            if (mode == ThinkingMode.BALANCED) {
+                                useGoogleSearchInput = true
+                            }
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("thinking_mode_${mode.prefValue.lowercase()}"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        ) {
+                            Text(
+                                text = mode.labelAr,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         OutlinedTextField(
             value = apiKeyInput,
@@ -891,7 +1114,7 @@ private fun ApiSettingsSheetContent(
         Button(
             onClick = {
                 val cleanModel = modelInput.trim().ifEmpty { PreferencesSnapshot.DEFAULT_MODEL }
-                onSave(apiKeyInput.trim(), cleanModel)
+                onSave(apiKeyInput.trim(), cleanModel, useGoogleSearchInput, thinkingModeInput)
             },
             modifier = Modifier
                 .fillMaxWidth()

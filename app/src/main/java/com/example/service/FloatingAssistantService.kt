@@ -123,6 +123,7 @@ class FloatingAssistantService : Service() {
                             AssistantOverlayState.Result(
                                 answer = result.answer,
                                 topic = result.topic,
+                                heard = result.heard,
                                 elapsedMs = result.elapsedMs,
                                 isError = result.isError,
                             )
@@ -130,6 +131,7 @@ class FloatingAssistantService : Service() {
                         overlayController.showResult(
                             answer = result.answer,
                             topic = result.topic,
+                            heard = result.heard,
                             elapsedMs = result.elapsedMs,
                             isError = result.isError,
                         )

@@ -3,6 +3,7 @@ package com.example.domain.repository
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceQueryResult
 import kotlinx.coroutines.flow.StateFlow
 
@@ -11,6 +12,8 @@ interface PreferencesRepository {
     fun currentSnapshot(): PreferencesSnapshot
     fun setRemoveHamza(removeHamza: Boolean)
     fun setManualTopic(topic: String)
+    fun setUseGoogleSearch(enabled: Boolean)
+    fun setThinkingMode(mode: ThinkingMode)
     fun saveApiSettings(apiKey: String, modelName: String)
     fun addHistoryItem(item: HistoryItem)
     fun clearHistory()
@@ -25,5 +28,7 @@ interface VoiceAssistantGateway {
         modelName: String,
         contextHint: String,
         customApiKey: String,
+        useGoogleSearch: Boolean = true,
+        thinkingMode: ThinkingMode = ThinkingMode.BALANCED,
     ): VoiceQueryResult
 }

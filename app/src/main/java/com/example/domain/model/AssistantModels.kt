@@ -1,15 +1,28 @@
 package com.example.domain.model
 
+enum class ThinkingMode(val prefValue: String, val labelAr: String) {
+    FAST("FAST", "سريع"),
+    BALANCED("BALANCED", "دقيق مع بحث"),
+    DEEP("DEEP", "تفكير عميق");
+
+    companion object {
+        fun fromPref(value: String?): ThinkingMode =
+            entries.firstOrNull { it.prefValue.equals(value?.trim(), ignoreCase = true) } ?: BALANCED
+    }
+}
+
 data class HistoryItem(
     val topic: String,
     val answer: String,
     val elapsedMs: Long,
+    val heard: String = "",
 )
 
 data class SessionTurn(
     val topic: String,
     val pattern: String,
     val answer: String,
+    val heard: String = "",
 )
 
 data class LearnedTopic(
@@ -29,6 +42,8 @@ data class PreferencesSnapshot(
     val apiKey: String = "",
     val modelName: String = DEFAULT_MODEL,
     val manualTopic: String = MODE_AUTO,
+    val useGoogleSearch: Boolean = true,
+    val thinkingMode: ThinkingMode = ThinkingMode.BALANCED,
     val history: List<HistoryItem> = emptyList(),
     val learnedTopics: List<LearnedTopic> = emptyList(),
     val importedFileName: String = "",
@@ -44,6 +59,7 @@ data class VoiceQueryResult(
     val answer: String,
     val topic: String,
     val questionPattern: String = "",
+    val heard: String = "",
     val elapsedMs: Long,
     val isError: Boolean,
 )
@@ -55,6 +71,7 @@ sealed interface AssistantOverlayState {
     data class Result(
         val answer: String,
         val topic: String,
+        val heard: String = "",
         val elapsedMs: Long,
         val isError: Boolean,
     ) : AssistantOverlayState

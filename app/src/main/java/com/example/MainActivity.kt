@@ -193,10 +193,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectMode = { mode -> viewModel.selectMode(mode) },
                     onToggleHamza = { viewModel.toggleHamza() },
+                    onToggleGoogleSearch = { viewModel.toggleGoogleSearch() },
                     onClearLearnedTopics = { viewModel.clearLearnedTopics() },
                     onClearHistory = { viewModel.clearHistoryAndResetContext() },
                     onCopyHistoryItem = { answer -> viewModel.copyTextToClipboard(answer) },
-                    onSaveApiSettings = { key, model -> viewModel.saveApiSettings(key, model) },
+                    onSaveApiSettings = { key, model, useSearch, thinkingMode ->
+                        viewModel.saveApiSettings(key, model, useSearch, thinkingMode)
+                    },
                 )
             }
         }

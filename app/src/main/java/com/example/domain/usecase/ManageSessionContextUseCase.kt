@@ -31,7 +31,7 @@ class ManageSessionContextUseCase {
         return TopicStyle(topic = clean, accentHex = editorialAccents[idx])
     }
 
-    fun recordTurn(topic: String, pattern: String, answer: String) {
+    fun recordTurn(topic: String, pattern: String, answer: String, heard: String = "") {
         if (answer.isBlank()) return
         synchronized(lock) {
             if (recentTurns.size >= MAX_SESSION_MEMORY) {
@@ -42,6 +42,7 @@ class ManageSessionContextUseCase {
                     topic = topic.ifBlank { "عام" },
                     pattern = pattern.trim(),
                     answer = answer,
+                    heard = heard.trim(),
                 )
             )
             _sessionTurns.value = recentTurns.toList()
@@ -65,6 +66,13 @@ class ManageSessionContextUseCase {
     ): String {
         val sb = StringBuilder()
 
+        val cleanedManual = manualTopic.trim()
+        if (cleanedManual.isNotEmpty() && cleanedManual != PreferencesSnapshot.MODE_AUTO) {
+            sb.appendLine("قاعدة إلزامية بأولوية قصوى: نوع الأسئلة المثبّت حالياً هو ($cleanedManual).")
+            sb.appendLine("فسّر السؤال المسموع وابحث عنه في Google وأجب عليه حصراً ضمن نوع ($cleanedManual) دون تشتت إلى مجالات أخرى، وضع ($cleanedManual) في حقل topic.")
+            sb.appendLine()
+        }
+
         if (learnedTopics.isNotEmpty()) {
             sb.appendLine("دليل أنواع الأسئلة المتعلمة والمستوردة (استخدم هذه الأسماء وأساليب الطرح عند التصنيف والفهم):")
             learnedTopics.take(25).forEach { entry ->
@@ -74,11 +82,6 @@ class ManageSessionContextUseCase {
                 }
                 sb.appendLine()
             }
-        }
-
-        val cleanedManual = manualTopic.trim()
-        if (cleanedManual.isNotEmpty() && cleanedManual != PreferencesSnapshot.MODE_AUTO) {
-            sb.appendLine("المستخدم ثبّت نوع الأسئلة حالياً على: ($cleanedManual). التزم به عند تفسير السؤال وتحديد حقل topic.")
         }
 
         synchronized(lock) {

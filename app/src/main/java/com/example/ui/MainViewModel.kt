@@ -19,6 +19,7 @@ import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.SessionTurn
+import com.example.domain.model.ThinkingMode
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.service.FloatingAssistantService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +41,8 @@ data class MainUiState(
     val isServiceRunning: Boolean = false,
     val removeHamza: Boolean = false,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
+    val useGoogleSearch: Boolean = true,
+    val thinkingMode: ThinkingMode = ThinkingMode.BALANCED,
     val history: List<HistoryItem> = emptyList(),
     val learnedTopics: List<LearnedTopic> = emptyList(),
     val importedFileName: String = "",
@@ -76,6 +79,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isServiceRunning = isRunning,
             removeHamza = snapshot.removeHamza,
             manualTopic = snapshot.manualTopic,
+            useGoogleSearch = snapshot.useGoogleSearch,
+            thinkingMode = snapshot.thinkingMode,
             history = snapshot.history,
             learnedTopics = snapshot.learnedTopics,
             importedFileName = snapshot.importedFileName,
@@ -92,6 +97,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isServiceRunning = FloatingAssistantService.isRunning,
             removeHamza = prefsRepo.currentSnapshot().removeHamza,
             manualTopic = prefsRepo.currentSnapshot().manualTopic,
+            useGoogleSearch = prefsRepo.currentSnapshot().useGoogleSearch,
+            thinkingMode = prefsRepo.currentSnapshot().thinkingMode,
             history = prefsRepo.currentSnapshot().history,
             learnedTopics = prefsRepo.currentSnapshot().learnedTopics,
             importedFileName = prefsRepo.currentSnapshot().importedFileName,
@@ -112,6 +119,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHamza() {
         prefsRepo.setRemoveHamza(!prefsRepo.currentSnapshot().removeHamza)
+    }
+
+    fun toggleGoogleSearch() {
+        prefsRepo.setUseGoogleSearch(!prefsRepo.currentSnapshot().useGoogleSearch)
     }
 
     fun clearHistoryAndResetContext() {
@@ -144,8 +155,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveApiSettings(apiKey: String, modelName: String) {
+    fun saveApiSettings(
+        apiKey: String,
+        modelName: String,
+        useGoogleSearch: Boolean,
+        thinkingMode: ThinkingMode,
+    ) {
         prefsRepo.saveApiSettings(apiKey, modelName)
+        prefsRepo.setUseGoogleSearch(useGoogleSearch)
+        prefsRepo.setThinkingMode(thinkingMode)
     }
 
     fun copyTextToClipboard(text: String) {

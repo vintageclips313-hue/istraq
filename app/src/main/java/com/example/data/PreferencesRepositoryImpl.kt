@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ThinkingMode
 import com.example.domain.repository.PreferencesRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,16 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         _state.value = readSnapshot()
     }
 
+    override fun setUseGoogleSearch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_GOOGLE_SEARCH, enabled).apply()
+        _state.value = readSnapshot()
+    }
+
+    override fun setThinkingMode(mode: ThinkingMode) {
+        prefs.edit().putString(KEY_THINKING_MODE, mode.prefValue).apply()
+        _state.value = readSnapshot()
+    }
+
     override fun saveApiSettings(apiKey: String, modelName: String) {
         val cleanModel = modelName.trim().ifEmpty { PreferencesSnapshot.DEFAULT_MODEL }
         prefs.edit()
@@ -50,6 +61,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                     put("topic", entry.topic)
                     put("answer", entry.answer)
                     put("elapsedMs", entry.elapsedMs)
+                    put("heard", entry.heard)
                 }
             )
         }
@@ -149,12 +161,16 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.DEFAULT_MODEL }
         val manualTopic = prefs.getString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
             ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.MODE_AUTO }
+        val useGoogleSearch = prefs.getBoolean(KEY_USE_GOOGLE_SEARCH, true)
+        val thinkingMode = ThinkingMode.fromPref(prefs.getString(KEY_THINKING_MODE, null))
         val fileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "")?.trim().orEmpty()
         return PreferencesSnapshot(
             removeHamza = removeHamza,
             apiKey = apiKey,
             modelName = modelName,
             manualTopic = manualTopic,
+            useGoogleSearch = useGoogleSearch,
+            thinkingMode = thinkingMode,
             history = readHistory(),
             learnedTopics = readLearnedTopics(),
             importedFileName = fileName,
@@ -209,6 +225,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                                 topic = obj.optString("topic", "عام"),
                                 answer = answer,
                                 elapsedMs = obj.optLong("elapsedMs", 0L),
+                                heard = obj.optString("heard", "").trim(),
                             )
                         )
                     }
@@ -225,6 +242,8 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL_NAME = "model_name"
         private const val KEY_MANUAL_TOPIC = "manual_topic"
+        private const val KEY_USE_GOOGLE_SEARCH = "use_google_search"
+        private const val KEY_THINKING_MODE = "thinking_mode"
         private const val KEY_ANSWER_HISTORY = "answer_history"
         private const val KEY_LEARNED_TOPICS = "learned_topics"
         private const val KEY_IMPORTED_FILE_NAME = "imported_file_name"

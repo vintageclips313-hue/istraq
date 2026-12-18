@@ -26,7 +26,7 @@ class AudioRecorderHelper(private val context: Context) {
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
                 setAudioSamplingRate(16000)
-                setAudioEncodingBitRate(12000)
+                setAudioEncodingBitRate(32000)
                 setOutputFile(outputFile.absolutePath)
                 prepare()
                 start()

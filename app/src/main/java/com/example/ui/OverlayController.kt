@@ -64,6 +64,7 @@ class OverlayController(
     private var topicBadge: TextView? = null
     private var latencyText: TextView? = null
     private var copyStatusBadge: TextView? = null
+    private var heardTextView: TextView? = null
     private var answerTextView: TextView? = null
 
     private var currentState: PillState = PillState.IDLE
@@ -339,6 +340,7 @@ class OverlayController(
     fun showResult(
         answer: String,
         topic: String,
+        heard: String,
         elapsedMs: Long,
         isError: Boolean,
     ) {
@@ -383,6 +385,17 @@ class OverlayController(
             } else {
                 text = context.getString(R.string.status_copied)
                 setTextColor(if (daytime) 0xFF047857.toInt() else 0xFF34D399.toInt())
+            }
+        }
+
+        val cleanHeard = heard.trim()
+        heardTextView?.apply {
+            if (!isError && cleanHeard.isNotEmpty()) {
+                text = "المسموع: $cleanHeard"
+                setTextColor(if (daytime) 0xFF646058.toInt() else 0xFF9E998E.toInt())
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
             }
         }
 
@@ -461,13 +474,29 @@ class OverlayController(
 
         card.addView(headerRow)
 
+        val hView = TextView(context).apply {
+            textSize = 12.5f
+            typeface = secondaryTypeface
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        heardTextView = hView
+        card.addView(hView)
+
         val maxScrollHeight = (metrics.heightPixels * 0.25f).toInt().coerceAtLeast(dp(110))
         val scrollWrapper = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(13)
+                topMargin = dp(10)
                 bottomMargin = dp(16)
             }
         }

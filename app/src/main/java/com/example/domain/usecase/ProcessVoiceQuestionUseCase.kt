@@ -31,17 +31,21 @@ class ProcessVoiceQuestionUseCase(
             modelName = snapshot.modelName,
             contextHint = contextHint,
             customApiKey = snapshot.apiKey,
+            useGoogleSearch = snapshot.useGoogleSearch,
+            thinkingMode = snapshot.thinkingMode,
         )
 
         val formattedAnswer = formatArabicAnswerUseCase(rawResult.answer, snapshot.removeHamza)
         val finalIsError = rawResult.isError || formattedAnswer.isBlank()
         val finalAnswer = formattedAnswer.ifBlank { "لم يتم استلام إجابة" }
+        val cleanHeard = rawResult.heard.trim()
 
         if (!finalIsError) {
             sessionContextUseCase.recordTurn(
                 topic = rawResult.topic,
                 pattern = rawResult.questionPattern,
                 answer = finalAnswer,
+                heard = cleanHeard,
             )
             preferencesRepository.recordLearnedQuestion(
                 topic = rawResult.topic,
@@ -52,6 +56,7 @@ class ProcessVoiceQuestionUseCase(
                     topic = rawResult.topic,
                     answer = finalAnswer,
                     elapsedMs = rawResult.elapsedMs,
+                    heard = cleanHeard,
                 )
             )
         }
@@ -60,6 +65,7 @@ class ProcessVoiceQuestionUseCase(
             answer = finalAnswer,
             topic = rawResult.topic,
             questionPattern = rawResult.questionPattern,
+            heard = cleanHeard,
             elapsedMs = rawResult.elapsedMs,
             isError = finalIsError,
         )
