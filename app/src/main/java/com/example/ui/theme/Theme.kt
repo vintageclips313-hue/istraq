@@ -61,7 +61,7 @@ fun isNighttimeByClock(): Boolean {
 
 @Composable
 fun IstraqTheme(
-    darkTheme: Boolean = isNighttimeByClock(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(

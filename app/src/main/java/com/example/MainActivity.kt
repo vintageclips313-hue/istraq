@@ -28,7 +28,6 @@ import com.example.ai.configureAppCheck
 import com.example.ui.IstraqDashboardScreen
 import com.example.ui.MainViewModel
 import com.example.ui.theme.IstraqTheme
-import com.example.ui.theme.isNighttimeByClock
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -40,19 +39,14 @@ class MainActivity : ComponentActivity() {
         // Configure App Check with launch intent before setContent, ViewModels, or Firebase operations.
         configureAppCheck(this, intent)
 
-        val isNight = isNighttimeByClock()
-        val systemBarStyle = if (isNight) {
-            SystemBarStyle.dark(Color.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        }
+        val darkBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(
-            statusBarStyle = systemBarStyle,
-            navigationBarStyle = systemBarStyle,
+            statusBarStyle = darkBarStyle,
+            navigationBarStyle = darkBarStyle,
         )
 
         setContent {
-            IstraqTheme(darkTheme = isNight) {
+            IstraqTheme(darkTheme = true) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
@@ -70,6 +64,38 @@ class MainActivity : ComponentActivity() {
                                 )
                             } else {
                                 snackbarHostState.showSnackbar("تعذر قراءة أنواع الأسئلة من الملف")
+                            }
+                        }
+                    }
+                }
+
+                val exportMemoryLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/json")
+                ) { uri ->
+                    if (uri != null) {
+                        val exportedCount = viewModel.exportLearnedMemoryToUri(uri)
+                        scope.launch {
+                            if (exportedCount >= 0) {
+                                snackbarHostState.showSnackbar("تم تصدير $exportedCount مثالاً بنجاح")
+                            } else {
+                                snackbarHostState.showSnackbar("تعذر تصدير الذاكرة")
+                            }
+                        }
+                    }
+                }
+
+                val importMemoryLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        val result = viewModel.importLearnedMemoryFromUri(uri)
+                        scope.launch {
+                            if (result.success) {
+                                snackbarHostState.showSnackbar(
+                                    "تم استيراد ${result.count} مثالاً إلى الذاكرة"
+                                )
+                            } else {
+                                snackbarHostState.showSnackbar("تعذر استيراد ملف الذاكرة (JSON)")
                             }
                         }
                     }
@@ -191,14 +217,23 @@ class MainActivity : ComponentActivity() {
                             arrayOf("text/*", "application/json", "application/octet-stream")
                         )
                     },
+                    onExportMemoryClick = {
+                        exportMemoryLauncher.launch("istraq_memory.json")
+                    },
+                    onImportMemoryClick = {
+                        importMemoryLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                    },
                     onSelectMode = { mode -> viewModel.selectMode(mode) },
                     onToggleHamza = { viewModel.toggleHamza() },
                     onToggleGoogleSearch = { viewModel.toggleGoogleSearch() },
                     onClearLearnedTopics = { viewModel.clearLearnedTopics() },
+                    onUpdateLearnedExample = { example -> viewModel.updateLearnedExample(example) },
+                    onDeleteLearnedExample = { id -> viewModel.deleteLearnedExample(id) },
+                    onClearLearnedExamples = { viewModel.clearLearnedExamples() },
                     onClearHistory = { viewModel.clearHistoryAndResetContext() },
                     onCopyHistoryItem = { answer -> viewModel.copyTextToClipboard(answer) },
-                    onSaveApiSettings = { key, model, useSearch, thinkingMode ->
-                        viewModel.saveApiSettings(key, model, useSearch, thinkingMode)
+                    onSaveApiSettings = { key, model, useSearch, thinkingMode, autoStop ->
+                        viewModel.saveApiSettings(key, model, useSearch, thinkingMode, autoStop)
                     },
                 )
             }

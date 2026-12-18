@@ -4,8 +4,10 @@ import android.content.Context
 import com.example.domain.model.AssistantOverlayState
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
+import com.example.domain.usecase.ArabicLetterValidator
 import com.example.domain.usecase.FormatArabicAnswerUseCase
 import com.example.domain.usecase.ImportQuestionGuideUseCase
+import com.example.domain.usecase.LearnedMemoryJsonUseCase
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.domain.usecase.ProcessVoiceQuestionUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,7 +24,11 @@ object AppContainer {
     val sessionContextUseCase: ManageSessionContextUseCase = ManageSessionContextUseCase()
     val formatArabicAnswerUseCase: FormatArabicAnswerUseCase = FormatArabicAnswerUseCase()
     val importQuestionGuideUseCase: ImportQuestionGuideUseCase = ImportQuestionGuideUseCase()
-    val voiceAssistantGateway: VoiceAssistantGateway by lazy { HybridVoiceAssistantGateway() }
+    val learnedMemoryJsonUseCase: LearnedMemoryJsonUseCase = LearnedMemoryJsonUseCase()
+    val arabicLetterValidator: ArabicLetterValidator = ArabicLetterValidator()
+    val voiceAssistantGateway: VoiceAssistantGateway by lazy {
+        HybridVoiceAssistantGateway(arabicLetterValidator)
+    }
 
     lateinit var processVoiceQuestionUseCase: ProcessVoiceQuestionUseCase
         private set

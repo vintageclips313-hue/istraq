@@ -1,5 +1,7 @@
 package com.example.domain.usecase
 
+import com.example.domain.model.ArabicPuzzleCatalog
+import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.SessionTurn
@@ -39,7 +41,7 @@ class ManageSessionContextUseCase {
             }
             recentTurns.addLast(
                 SessionTurn(
-                    topic = topic.ifBlank { "عام" },
+                    topic = ArabicPuzzleCatalog.normalizeTopicName(topic),
                     pattern = pattern.trim(),
                     answer = answer,
                     heard = heard.trim(),
@@ -63,24 +65,81 @@ class ManageSessionContextUseCase {
     fun buildContextHint(
         manualTopic: String,
         learnedTopics: List<LearnedTopic>,
+        learnedExamples: List<LearnedExample> = emptyList(),
+        detectedTopicHint: String = "",
     ): String {
         val sb = StringBuilder()
 
         val cleanedManual = manualTopic.trim()
-        if (cleanedManual.isNotEmpty() && cleanedManual != PreferencesSnapshot.MODE_AUTO) {
-            sb.appendLine("قاعدة إلزامية بأولوية قصوى: نوع الأسئلة المثبّت حالياً هو ($cleanedManual).")
-            sb.appendLine("فسّر السؤال المسموع وابحث عنه في Google وأجب عليه حصراً ضمن نوع ($cleanedManual) دون تشتت إلى مجالات أخرى، وضع ($cleanedManual) في حقل topic.")
-            sb.appendLine()
+        val isManualPinned = cleanedManual.isNotEmpty() && cleanedManual != PreferencesSnapshot.MODE_AUTO
+        val cleanedDetected = detectedTopicHint.trim()
+        val focusedTopic = when {
+            isManualPinned -> ArabicPuzzleCatalog.normalizeTopicName(cleanedManual)
+            cleanedDetected.isNotEmpty() && cleanedDetected != "عام" -> ArabicPuzzleCatalog.normalizeTopicName(cleanedDetected)
+            else -> ""
         }
 
-        if (learnedTopics.isNotEmpty()) {
-            sb.appendLine("دليل أنواع الأسئلة المتعلمة والمستوردة (استخدم هذه الأسماء وأساليب الطرح عند التصنيف والفهم):")
-            learnedTopics.take(25).forEach { entry ->
-                sb.append("- النوع: ").append(entry.name)
-                if (entry.patterns.isNotEmpty()) {
-                    sb.append(" | كيف يُسأل: ").append(entry.patterns.take(4).joinToString(" ، "))
+        if (focusedTopic.isNotEmpty()) {
+            sb.appendLine("قاعدة إلزامية بأولوية قصوى: نوع الأسئلة النشط الآن هو ($focusedTopic).")
+            sb.appendLine("فسّر السؤال المسموع وابحث عنه في Google وأجب عليه حصراً ضمن نوع ($focusedTopic) دون تشتت إلى أي نوع آخر، وضع ($focusedTopic) في حقل topic.")
+
+            // Inject the COMPLETE rule and example for this specific type alone without truncation
+            val catalogSpec = ArabicPuzzleCatalog.findByName(focusedTopic)
+            if (catalogSpec != null) {
+                sb.appendLine("القاعدة الكاملة لنوع (${catalogSpec.name}): ${catalogSpec.rule}")
+                sb.appendLine("صيغة الإجابة المطلوبة: ${catalogSpec.answerFormat}")
+                sb.appendLine("مثال مرجعي: ${catalogSpec.example}")
+            }
+
+            val matchingTopicGuide = learnedTopics.firstOrNull {
+                ArabicPuzzleCatalog.normalizeTopicName(it.name) == focusedTopic || it.name.trim() == focusedTopic
+            }
+            if (matchingTopicGuide != null && matchingTopicGuide.patterns.isNotEmpty()) {
+                sb.appendLine("قواعد وأمثلة الدليل المستورد الكاملة لنوع (${matchingTopicGuide.name}):")
+                matchingTopicGuide.patterns.forEach { fullPattern ->
+                    sb.append("- ").appendLine(fullPattern)
                 }
-                sb.appendLine()
+            }
+
+            val sameTopicExamples = selectFewShotExamplesForTopic(
+                topic = focusedTopic,
+                examples = learnedExamples,
+            )
+            if (sameTopicExamples.isNotEmpty()) {
+                sb.appendLine("أمثلة وتصحيحات مرجعية مؤكدة لنفس النوع ($focusedTopic) — التزم بها لمنع تكرار الأخطاء:")
+                sameTopicExamples.forEach { ex ->
+                    appendExampleLine(sb, ex)
+                }
+            }
+            sb.appendLine()
+        } else {
+            sb.appendLine("دليل أنواع الألغاز الـ 12 المعروفة (طابق بداية التسجيل الصوتي مع اسم النوع أو الدليل):")
+            ArabicPuzzleCatalog.all.forEach { spec ->
+                sb.append("- النوع: ").append(spec.name)
+                sb.append(" | القاعدة: ").append(spec.rule)
+                sb.append(" | الصيغة: ").append(spec.answerFormat)
+                sb.append(" | ").appendLine(spec.example)
+            }
+
+            if (learnedTopics.isNotEmpty()) {
+                sb.appendLine("دليل أنواع الأسئلة المستوردة والمتعلمة الكامل:")
+                learnedTopics.forEach { entry ->
+                    sb.append("- النوع: ").append(entry.name)
+                    if (entry.patterns.isNotEmpty()) {
+                        sb.append(" | القواعد والأمثلة: ").append(entry.patterns.joinToString(" ؛ "))
+                    }
+                    sb.appendLine()
+                }
+            }
+
+            if (learnedExamples.isNotEmpty()) {
+                val recentCorrectionsAndConfirmed = learnedExamples
+                    .sortedWith(compareByDescending<LearnedExample> { it.isCorrection }.thenByDescending { it.timestamp })
+                    .take(MAX_GENERAL_FEW_SHOT)
+                sb.appendLine("أحدث الأمثلة والتصحيحات الصوتية المؤكدة (Few-Shot):")
+                recentCorrectionsAndConfirmed.forEach { ex ->
+                    appendExampleLine(sb, ex)
+                }
             }
         }
 
@@ -94,12 +153,31 @@ class ManageSessionContextUseCase {
                 if (dominant != "عام") {
                     sb.append("النوع الغالب ($dominant). ")
                 }
-                sb.append("التسلسل: [$lastThree]. ")
-                sb.append("تعلّم نمط الأسئلة من هذا السياق لتحديد النوع والإجابة بدقة.")
+                sb.append("التسلسل: [$lastThree].")
             }
         }
 
         return sb.toString().trim()
+    }
+
+    private fun selectFewShotExamplesForTopic(
+        topic: String,
+        examples: List<LearnedExample>,
+    ): List<LearnedExample> {
+        val target = ArabicPuzzleCatalog.normalizeTopicName(topic)
+        return examples
+            .filter { ArabicPuzzleCatalog.normalizeTopicName(it.topic) == target || it.topic.trim() == topic.trim() }
+            .sortedWith(compareByDescending<LearnedExample> { it.isCorrection }.thenByDescending { it.timestamp })
+            .take(MAX_FOCUSED_FEW_SHOT)
+    }
+
+    private fun appendExampleLine(sb: StringBuilder, ex: LearnedExample) {
+        sb.append("• [").append(ex.topic).append("] السؤال: \"").append(ex.heard)
+            .append("\" ← الإجابة الصحيحة: \"").append(ex.answer).append("\"")
+        if (ex.isCorrection && ex.wrongAnswer.isNotBlank()) {
+            sb.append(" (تجنّب الإجابة الخاطئة السابقة: \"").append(ex.wrongAnswer).append("\")")
+        }
+        sb.appendLine()
     }
 
     fun resetSession() {
@@ -111,5 +189,7 @@ class ManageSessionContextUseCase {
 
     companion object {
         private const val MAX_SESSION_MEMORY = 5
+        private const val MAX_FOCUSED_FEW_SHOT = 8
+        private const val MAX_GENERAL_FEW_SHOT = 8
     }
 }

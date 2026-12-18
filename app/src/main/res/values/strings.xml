@@ -11,11 +11,15 @@
     <string name="notif_text">اضغط الزر العائم لتسجيل السؤال</string>
     <string name="pill_idle">🎙️ اسأل</string>
     <string name="pill_recording">إرسال</string>
+    <string name="pill_correction_recording">انطق الجواب الصحيح...</string>
     <string name="pill_sending">ثوانٍ...</string>
     <string name="status_sending">جاري استخراج الإجابة...</string>
     <string name="status_copied">✓ نُسخ</string>
     <string name="status_alert">تنبيه</string>
     <string name="action_copy">نسخ</string>
+    <string name="action_correct">صح</string>
+    <string name="action_wrong">خطأ</string>
+    <string name="action_screenshot">لقطة</string>
     <string name="action_no_hamza">بلا همزات</string>
     <string name="action_with_hamza">مع همزات</string>
     <string name="action_new_round">جولة جديدة</string>
@@ -24,4 +28,6 @@
     <string name="mic_start_failed">تعذر بدء تسجيل الميكروفون</string>
     <string name="audio_empty_error">لم يتم التقاط صوت واضح، حاول مجدداً</string>
     <string name="empty_response_error">لم يتم استلام إجابة</string>
+    <string name="vision_permission_denied">تم إلغاء إذن التقاط الشاشة</string>
+    <string name="vision_capture_failed">تعذر التقاط صورة الشاشة</string>
 </resources>

@@ -74,7 +74,7 @@ class ImportQuestionGuideUseCase {
             .map { (name, patterns) ->
                 LearnedTopic(
                     name = name,
-                    patterns = patterns.distinct().take(8),
+                    patterns = patterns.distinct(),
                     hitCount = 0,
                     fromFile = true,
                 )
@@ -128,8 +128,8 @@ class ImportQuestionGuideUseCase {
 
     private fun extractPatterns(value: Any?): List<String> {
         return when (value) {
-            is List<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.distinct().take(8)
-            is String -> value.split(';', '،', '\n', '|').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+            is List<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.distinct()
+            is String -> value.split(';', '،', '\n', '|').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             else -> emptyList()
         }
     }

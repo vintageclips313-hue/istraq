@@ -16,6 +16,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppContainer
 import com.example.domain.model.HistoryItem
+import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.SessionTurn
@@ -42,9 +43,11 @@ data class MainUiState(
     val removeHamza: Boolean = false,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val useGoogleSearch: Boolean = true,
-    val thinkingMode: ThinkingMode = ThinkingMode.BALANCED,
+    val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
+    val autoStopOnSilence: Boolean = true,
     val history: List<HistoryItem> = emptyList(),
     val learnedTopics: List<LearnedTopic> = emptyList(),
+    val learnedExamples: List<LearnedExample> = emptyList(),
     val importedFileName: String = "",
     val apiKey: String = "",
     val modelName: String = PreferencesSnapshot.DEFAULT_MODEL,
@@ -65,6 +68,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = AppContainer.preferencesRepository
     private val importGuideUseCase = AppContainer.importQuestionGuideUseCase
+    private val memoryJsonUseCase = AppContainer.learnedMemoryJsonUseCase
     val sessionContextUseCase: ManageSessionContextUseCase = AppContainer.sessionContextUseCase
     private val _permissions = MutableStateFlow(readPermissions(application))
 
@@ -81,8 +85,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             manualTopic = snapshot.manualTopic,
             useGoogleSearch = snapshot.useGoogleSearch,
             thinkingMode = snapshot.thinkingMode,
+            autoStopOnSilence = snapshot.autoStopOnSilence,
             history = snapshot.history,
             learnedTopics = snapshot.learnedTopics,
+            learnedExamples = snapshot.learnedExamples,
             importedFileName = snapshot.importedFileName,
             apiKey = snapshot.apiKey,
             modelName = snapshot.modelName,
@@ -99,8 +105,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             manualTopic = prefsRepo.currentSnapshot().manualTopic,
             useGoogleSearch = prefsRepo.currentSnapshot().useGoogleSearch,
             thinkingMode = prefsRepo.currentSnapshot().thinkingMode,
+            autoStopOnSilence = prefsRepo.currentSnapshot().autoStopOnSilence,
             history = prefsRepo.currentSnapshot().history,
             learnedTopics = prefsRepo.currentSnapshot().learnedTopics,
+            learnedExamples = prefsRepo.currentSnapshot().learnedExamples,
             importedFileName = prefsRepo.currentSnapshot().importedFileName,
             apiKey = prefsRepo.currentSnapshot().apiKey,
             modelName = prefsRepo.currentSnapshot().modelName,
@@ -136,6 +144,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sessionContextUseCase.resetSession()
     }
 
+    fun updateLearnedExample(example: LearnedExample) {
+        prefsRepo.updateLearnedExample(example)
+    }
+
+    fun deleteLearnedExample(id: String) {
+        prefsRepo.deleteLearnedExample(id)
+    }
+
+    fun clearLearnedExamples() {
+        prefsRepo.clearLearnedExamples()
+    }
+
+    fun exportLearnedMemoryToUri(uri: Uri): Int {
+        val app = getApplication<Application>()
+        return try {
+            val examples = prefsRepo.currentSnapshot().learnedExamples
+            val json = memoryJsonUseCase.exportToJson(examples)
+            app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                it.write(json)
+            } ?: return -1
+            examples.size
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    fun importLearnedMemoryFromUri(uri: Uri): ImportResult {
+        val app = getApplication<Application>()
+        return try {
+            val fileName = resolveFileName(app, uri)
+            val content = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                it.readText()
+            }.orEmpty()
+            val parsed = memoryJsonUseCase.importFromJson(content)
+            if (parsed.isEmpty()) {
+                ImportResult(success = false)
+            } else {
+                prefsRepo.mergeLearnedExamples(parsed)
+                ImportResult(success = true, count = parsed.size, fileName = fileName)
+            }
+        } catch (_: Exception) {
+            ImportResult(success = false)
+        }
+    }
+
     fun importQuestionGuideFromUri(uri: Uri): ImportResult {
         val app = getApplication<Application>()
         return try {
@@ -160,10 +213,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         modelName: String,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
+        autoStopOnSilence: Boolean,
     ) {
         prefsRepo.saveApiSettings(apiKey, modelName)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
         prefsRepo.setThinkingMode(thinkingMode)
+        prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
     }
 
     fun copyTextToClipboard(text: String) {

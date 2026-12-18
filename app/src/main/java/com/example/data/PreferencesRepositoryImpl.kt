@@ -2,10 +2,12 @@ package com.example.data
 
 import android.content.Context
 import com.example.domain.model.HistoryItem
+import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
 import com.example.domain.repository.PreferencesRepository
+import com.example.domain.usecase.LearnedMemoryJsonUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +16,7 @@ import org.json.JSONObject
 
 class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val memoryJsonUseCase = LearnedMemoryJsonUseCase()
     private val _state = MutableStateFlow(readSnapshot())
     override val state: StateFlow<PreferencesSnapshot> = _state.asStateFlow()
 
@@ -37,6 +40,11 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
 
     override fun setThinkingMode(mode: ThinkingMode) {
         prefs.edit().putString(KEY_THINKING_MODE, mode.prefValue).apply()
+        _state.value = readSnapshot()
+    }
+
+    override fun setAutoStopOnSilence(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_STOP_SILENCE, enabled).apply()
         _state.value = readSnapshot()
     }
 
@@ -85,7 +93,6 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
-                    .take(8)
                 map[cleanName] = LearnedTopic(
                     name = cleanName,
                     patterns = mergedPatterns,
@@ -110,7 +117,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             if (cleanPattern.isNotEmpty() && cleanPattern !in this) {
                 add(cleanPattern)
             }
-        }.takeLast(8)
+        }
 
         map[cleanName] = LearnedTopic(
             name = cleanName,
@@ -132,6 +139,68 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             .putString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
             .apply()
         _state.value = readSnapshot()
+    }
+
+    override fun addLearnedExample(example: LearnedExample) {
+        if (example.answer.isBlank()) return
+        val current = readLearnedExamples().toMutableList()
+        current.removeAll {
+            it.id == example.id ||
+                (it.heard.equals(example.heard, ignoreCase = true) && it.topic == example.topic)
+        }
+        current.add(0, example)
+        writeLearnedExamples(current.take(MAX_LEARNED_EXAMPLES))
+        _state.value = readSnapshot()
+    }
+
+    override fun updateLearnedExample(example: LearnedExample) {
+        if (example.answer.isBlank()) return
+        val current = readLearnedExamples().toMutableList()
+        val idx = current.indexOfFirst { it.id == example.id }
+        if (idx >= 0) {
+            current[idx] = example
+        } else {
+            current.add(0, example)
+        }
+        writeLearnedExamples(current.take(MAX_LEARNED_EXAMPLES))
+        _state.value = readSnapshot()
+    }
+
+    override fun deleteLearnedExample(id: String) {
+        val updated = readLearnedExamples().filterNot { it.id == id }
+        writeLearnedExamples(updated)
+        _state.value = readSnapshot()
+    }
+
+    override fun mergeLearnedExamples(examples: List<LearnedExample>) {
+        if (examples.isEmpty()) return
+        val merged = linkedMapOf<String, LearnedExample>()
+        (examples + readLearnedExamples()).forEach { item ->
+            val dedupeKey = "${item.topic.trim()}::${item.heard.trim()}"
+            if (!merged.containsKey(dedupeKey)) {
+                merged[dedupeKey] = item
+            }
+        }
+        val sorted = merged.values
+            .sortedByDescending { it.timestamp }
+            .take(MAX_LEARNED_EXAMPLES)
+        writeLearnedExamples(sorted)
+        _state.value = readSnapshot()
+    }
+
+    override fun clearLearnedExamples() {
+        prefs.edit().putString(KEY_LEARNED_EXAMPLES, "[]").apply()
+        _state.value = readSnapshot()
+    }
+
+    private fun writeLearnedExamples(examples: List<LearnedExample>) {
+        val serialized = memoryJsonUseCase.exportToJson(examples)
+        prefs.edit().putString(KEY_LEARNED_EXAMPLES, serialized).apply()
+    }
+
+    private fun readLearnedExamples(): List<LearnedExample> {
+        val raw = prefs.getString(KEY_LEARNED_EXAMPLES, "[]") ?: "[]"
+        return memoryJsonUseCase.importFromJson(raw)
     }
 
     private fun writeLearnedTopics(topics: List<LearnedTopic>, fileName: String) {
@@ -163,6 +232,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.MODE_AUTO }
         val useGoogleSearch = prefs.getBoolean(KEY_USE_GOOGLE_SEARCH, true)
         val thinkingMode = ThinkingMode.fromPref(prefs.getString(KEY_THINKING_MODE, null))
+        val autoStopOnSilence = prefs.getBoolean(KEY_AUTO_STOP_SILENCE, true)
         val fileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "")?.trim().orEmpty()
         return PreferencesSnapshot(
             removeHamza = removeHamza,
@@ -171,8 +241,10 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             manualTopic = manualTopic,
             useGoogleSearch = useGoogleSearch,
             thinkingMode = thinkingMode,
+            autoStopOnSilence = autoStopOnSilence,
             history = readHistory(),
             learnedTopics = readLearnedTopics(),
+            learnedExamples = readLearnedExamples(),
             importedFileName = fileName,
         )
     }
@@ -244,9 +316,12 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         private const val KEY_MANUAL_TOPIC = "manual_topic"
         private const val KEY_USE_GOOGLE_SEARCH = "use_google_search"
         private const val KEY_THINKING_MODE = "thinking_mode"
+        private const val KEY_AUTO_STOP_SILENCE = "auto_stop_silence"
         private const val KEY_ANSWER_HISTORY = "answer_history"
         private const val KEY_LEARNED_TOPICS = "learned_topics"
+        private const val KEY_LEARNED_EXAMPLES = "learned_examples"
         private const val KEY_IMPORTED_FILE_NAME = "imported_file_name"
         private const val MAX_LEARNED_TOPICS = 40
+        private const val MAX_LEARNED_EXAMPLES = 200
     }
 }

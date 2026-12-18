@@ -24,7 +24,6 @@ import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.domain.usecase.ManageSessionContextUseCase
-import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -32,6 +31,7 @@ import kotlin.math.roundToInt
 enum class PillState {
     IDLE,
     RECORDING,
+    CORRECTION_RECORDING,
     SENDING,
 }
 
@@ -41,6 +41,10 @@ class OverlayController(
     private val amplitudeProvider: () -> Int,
     private val onPillClick: () -> Unit,
     private val onCopyClick: (String) -> Unit,
+    private val onApproveClick: () -> Unit,
+    private val onRejectClick: () -> Unit,
+    private val onToggleHamzaClick: () -> Unit,
+    private val onScreenshotClick: () -> Unit,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,6 +60,7 @@ class OverlayController(
     private var pillBackground: GradientDrawable? = null
     private var statusDot: View? = null
     private var pillLabel: TextView? = null
+    private var pillVisionButton: TextView? = null
     private var barsContainer: LinearLayout? = null
     private val waveBars = mutableListOf<View>()
     private var pulseAnimator: ObjectAnimator? = null
@@ -63,25 +68,28 @@ class OverlayController(
     private var resultCardView: LinearLayout? = null
     private var topicBadge: TextView? = null
     private var latencyText: TextView? = null
-    private var copyStatusBadge: TextView? = null
-    private var heardTextView: TextView? = null
+    private var hamzaChip: TextView? = null
+    private var screenshotBtn: TextView? = null
+    private var correctionBanner: TextView? = null
     private var answerTextView: TextView? = null
+    private var feedbackRow: LinearLayout? = null
+    private var actionsRow: LinearLayout? = null
 
     private var currentState: PillState = PillState.IDLE
     private var currentDisplayedAnswer: String = ""
-
-    private fun isDaytime(): Boolean {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return hour in 6..17
-    }
+    private var currentRemoveHamza: Boolean = false
 
     private val dimRunnable = Runnable {
         pillView?.animate()?.alpha(0.88f)?.setDuration(250L)?.start()
     }
 
+    private val autoHideFlashRunnable = Runnable {
+        hideResult()
+    }
+
     private val waveRunnable = object : Runnable {
         override fun run() {
-            if (currentState != PillState.RECORDING) return
+            if (currentState != PillState.RECORDING && currentState != PillState.CORRECTION_RECORDING) return
             val amp = amplitudeProvider().coerceIn(0, 32767)
             val norm = (amp / 14000f).coerceIn(0.14f, 1.0f)
             val multipliers = floatArrayOf(0.55f, 1.0f, 0.78f, 0.45f)
@@ -105,7 +113,10 @@ class OverlayController(
 
     @SuppressLint("ClickableViewAccessibility")
     fun showPill() {
-        if (pillView != null) return
+        if (pillView != null) {
+            pillView?.visibility = View.VISIBLE
+            return
+        }
 
         val bg = GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
@@ -119,7 +130,7 @@ class OverlayController(
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             background = bg
-            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             elevation = dp(10).toFloat()
         }
 
@@ -167,11 +178,26 @@ class OverlayController(
         val label = TextView(context).apply {
             text = context.getString(R.string.pill_idle)
             setTextColor(0xFFF6F2E9.toInt())
-            textSize = 15.5f
+            textSize = 15f
             typeface = camelBold
+            minHeight = dp(36)
+            gravity = Gravity.CENTER_VERTICAL
         }
         pillLabel = label
         root.addView(label)
+
+        val visionBtn = TextView(context).apply {
+            text = "📷"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+            contentDescription = context.getString(R.string.action_screenshot)
+            setOnClickListener { onScreenshotClick() }
+        }
+        pillVisionButton = visionBtn
+        root.addView(visionBtn)
 
         val metrics = context.resources.displayMetrics
         val params = WindowManager.LayoutParams(
@@ -182,7 +208,7 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.widthPixels - dp(152)
+            x = metrics.widthPixels - dp(190)
             y = (metrics.heightPixels * 0.34f).toInt()
         }
 
@@ -244,7 +270,7 @@ class OverlayController(
 
     private fun snapToEdge(view: View, params: WindowManager.LayoutParams) {
         val screenWidth = context.resources.displayMetrics.widthPixels
-        val viewWidth = view.width.coerceAtLeast(dp(110))
+        val viewWidth = view.width.coerceAtLeast(dp(120))
         val targetX = if (params.x + viewWidth / 2 < screenWidth / 2) {
             dp(13)
         } else {
@@ -266,6 +292,14 @@ class OverlayController(
         mainHandler.postDelayed(dimRunnable, 1200L)
     }
 
+    fun setOverlayVisibleForScreenshot(visible: Boolean) {
+        val visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        pillView?.visibility = visibility
+        if (!visible) {
+            resultCardView?.visibility = View.GONE
+        }
+    }
+
     fun setPillState(state: PillState) {
         currentState = state
         mainHandler.removeCallbacks(waveRunnable)
@@ -278,25 +312,19 @@ class OverlayController(
         val dotBg = dot.background as? GradientDrawable
         val bars = barsContainer ?: return
         val label = pillLabel ?: return
+        val visionBtn = pillVisionButton
 
         pillView?.animate()?.alpha(1f)?.setDuration(120L)?.start()
-        val daytime = isDaytime()
 
         when (state) {
             PillState.IDLE -> {
-                if (daytime) {
-                    bg.setColor(0xF5FAF8F3.toInt())
-                    bg.setStroke(dp(1), 0x669C7B28)
-                    dotBg?.setColor(0xFF9C7B28.toInt())
-                    label.setTextColor(0xFF141416.toInt())
-                } else {
-                    bg.setColor(0xEB09090B.toInt())
-                    bg.setStroke(dp(1), 0x80D4AF37.toInt())
-                    dotBg?.setColor(0xFFD4AF37.toInt())
-                    label.setTextColor(0xFFF6F2E9.toInt())
-                }
+                bg.setColor(0xEB09090B.toInt())
+                bg.setStroke(dp(1), 0x80D4AF37.toInt())
+                dotBg?.setColor(0xFFD4AF37.toInt())
+                label.setTextColor(0xFFF6F2E9.toInt())
                 dot.visibility = View.VISIBLE
                 bars.visibility = View.GONE
+                visionBtn?.visibility = View.VISIBLE
                 label.text = context.getString(R.string.pill_idle)
                 scheduleDim()
             }
@@ -307,26 +335,33 @@ class OverlayController(
                 bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
                 dot.visibility = View.GONE
                 bars.visibility = View.VISIBLE
+                visionBtn?.visibility = View.GONE
                 label.text = context.getString(R.string.pill_recording)
+                label.setTextColor(0xFFFEE2E2.toInt())
+                mainHandler.post(waveRunnable)
+            }
+
+            PillState.CORRECTION_RECORDING -> {
+                mainHandler.removeCallbacks(dimRunnable)
+                bg.setColor(0xF22B1115.toInt())
+                bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
+                dot.visibility = View.GONE
+                bars.visibility = View.VISIBLE
+                visionBtn?.visibility = View.GONE
+                label.text = context.getString(R.string.pill_correction_recording)
                 label.setTextColor(0xFFFEE2E2.toInt())
                 mainHandler.post(waveRunnable)
             }
 
             PillState.SENDING -> {
                 mainHandler.removeCallbacks(dimRunnable)
-                if (daytime) {
-                    bg.setColor(0xF5F3EFE6.toInt())
-                    bg.setStroke(dp(1), 0x999C7B28.toInt())
-                    dotBg?.setColor(0xFF9C7B28.toInt())
-                    label.setTextColor(0xFF5C4715.toInt())
-                } else {
-                    bg.setColor(0xEE1F1A0E.toInt())
-                    bg.setStroke(dp(1), 0x99D4AF37.toInt())
-                    dotBg?.setColor(0xFFF5D77F.toInt())
-                    label.setTextColor(0xFFF5D77F.toInt())
-                }
+                bg.setColor(0xEE1F1A0E.toInt())
+                bg.setStroke(dp(1), 0x99D4AF37.toInt())
+                dotBg?.setColor(0xFFF5D77F.toInt())
+                label.setTextColor(0xFFF5D77F.toInt())
                 dot.visibility = View.VISIBLE
                 bars.visibility = View.GONE
+                visionBtn?.visibility = View.GONE
                 label.text = context.getString(R.string.pill_sending)
                 pulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f, 1f).apply {
                     duration = 500L
@@ -337,78 +372,112 @@ class OverlayController(
         }
     }
 
+    fun showCorrectionListeningState() {
+        mainHandler.removeCallbacks(autoHideFlashRunnable)
+        ensureResultCard()
+        val card = resultCardView ?: return
+        applyObsidianCardStyle(card, borderColor = 0xFFEF4444.toInt())
+
+        topicBadge?.apply {
+            text = "تصحيح صوتي"
+            setTextColor(0xFFEF4444.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0x26EF4444)
+            }
+        }
+        latencyText?.text = ""
+        correctionBanner?.apply {
+            text = context.getString(R.string.pill_correction_recording)
+            setTextColor(0xFFFEE2E2.toInt())
+            visibility = View.VISIBLE
+        }
+        answerTextView?.apply {
+            text = "انطق الجواب الصحيح فقط..."
+            setTextColor(0xFFD4AF37.toInt())
+        }
+        feedbackRow?.visibility = View.GONE
+        actionsRow?.visibility = View.GONE
+
+        card.visibility = View.VISIBLE
+        card.alpha = 1f
+        card.translationY = 0f
+    }
+
+    fun showLearnedFlashAndClose(correctAnswer: String) {
+        mainHandler.removeCallbacks(autoHideFlashRunnable)
+        ensureResultCard()
+        val card = resultCardView ?: return
+        applyObsidianCardStyle(card, borderColor = 0xFF34D399.toInt())
+
+        topicBadge?.apply {
+            text = "✓ تم الحفظ"
+            setTextColor(0xFF34D399.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0x2634D399)
+            }
+        }
+        latencyText?.text = ""
+        correctionBanner?.visibility = View.GONE
+        answerTextView?.apply {
+            text = "تم التعلّم: $correctAnswer"
+            setTextColor(0xFF34D399.toInt())
+        }
+        feedbackRow?.visibility = View.GONE
+        actionsRow?.visibility = View.GONE
+
+        card.visibility = View.VISIBLE
+        card.alpha = 1f
+        card.translationY = 0f
+        mainHandler.postDelayed(autoHideFlashRunnable, 1200L)
+    }
+
     fun showResult(
         answer: String,
         topic: String,
-        heard: String,
         elapsedMs: Long,
         isError: Boolean,
+        removeHamza: Boolean,
     ) {
+        mainHandler.removeCallbacks(autoHideFlashRunnable)
         currentDisplayedAnswer = answer
+        currentRemoveHamza = removeHamza
         ensureResultCard()
         val card = resultCardView ?: return
-        val daytime = isDaytime()
 
-        card.background = GradientDrawable().apply {
-            cornerRadius = dp(21).toFloat()
-            if (daytime) {
-                setColor(0xFAFAF8F3.toInt())
-                setStroke(dp(1), 0xFFE5DFD2.toInt())
-            } else {
-                setColor(0xF70E0E11.toInt())
-                setStroke(dp(1), 0xFF24242A.toInt())
-            }
-        }
+        applyObsidianCardStyle(card, borderColor = 0xFF24242A.toInt())
 
         val style = sessionContextUseCase.styleFor(topic)
-        val accentColor = if (isError) 0xFFDC2626.toInt() else style.accentHex.toInt()
+        val accentColor = if (isError) 0xFFEF4444.toInt() else style.accentHex.toInt()
 
         topicBadge?.apply {
             text = if (isError) "تنبيه" else "✦ ${style.topic}"
             setTextColor(accentColor)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor((accentColor and 0x00FFFFFF) or 0x1A000000)
+                setColor((accentColor and 0x00FFFFFF) or 0x1F000000)
             }
         }
 
         val seconds = String.format(Locale.US, "%.1f", elapsedMs / 1000.0)
         latencyText?.apply {
             text = "${seconds} ث"
-            setTextColor(if (daytime) 0xFF646058.toInt() else 0xFF9E998E.toInt())
+            setTextColor(0xFF9E998E.toInt())
         }
 
-        copyStatusBadge?.apply {
-            if (isError) {
-                text = context.getString(R.string.status_alert)
-                setTextColor(0xFFDC2626.toInt())
-            } else {
-                text = context.getString(R.string.status_copied)
-                setTextColor(if (daytime) 0xFF047857.toInt() else 0xFF34D399.toInt())
-            }
-        }
+        updateHamzaChipStyle(removeHamza)
 
-        val cleanHeard = heard.trim()
-        heardTextView?.apply {
-            if (!isError && cleanHeard.isNotEmpty()) {
-                text = "المسموع: $cleanHeard"
-                setTextColor(if (daytime) 0xFF646058.toInt() else 0xFF9E998E.toInt())
-                visibility = View.VISIBLE
-            } else {
-                visibility = View.GONE
-            }
-        }
-
+        correctionBanner?.visibility = View.GONE
         answerTextView?.apply {
             text = answer
             setTextColor(
-                when {
-                    isError -> 0xFFDC2626.toInt()
-                    daytime -> 0xFF141416.toInt()
-                    else -> 0xFFF6F2E9.toInt()
-                }
+                if (isError) 0xFFEF4444.toInt() else 0xFFF6F2E9.toInt()
             )
         }
+
+        feedbackRow?.visibility = if (isError) View.GONE else View.VISIBLE
+        actionsRow?.visibility = View.VISIBLE
 
         card.visibility = View.VISIBLE
         card.alpha = 0f
@@ -421,20 +490,51 @@ class OverlayController(
             .start()
     }
 
+    fun updateDisplayedAnswerOnly(updatedAnswer: String, removeHamza: Boolean) {
+        currentDisplayedAnswer = updatedAnswer
+        currentRemoveHamza = removeHamza
+        answerTextView?.text = updatedAnswer
+        updateHamzaChipStyle(removeHamza)
+    }
+
     fun hideResult() {
+        mainHandler.removeCallbacks(autoHideFlashRunnable)
         resultCardView?.visibility = View.GONE
+    }
+
+    private fun applyObsidianCardStyle(card: LinearLayout, borderColor: Int) {
+        card.background = GradientDrawable().apply {
+            cornerRadius = dp(21).toFloat()
+            setColor(0xF70E0E11.toInt())
+            setStroke(dp(1), borderColor)
+        }
+    }
+
+    private fun updateHamzaChipStyle(removeHamza: Boolean) {
+        hamzaChip?.apply {
+            text = if (removeHamza) {
+                context.getString(R.string.action_no_hamza)
+            } else {
+                context.getString(R.string.action_with_hamza)
+            }
+            setTextColor(if (removeHamza) 0xFFD4AF37.toInt() else 0xFF9E998E.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(if (removeHamza) 0xFF211C10.toInt() else 0xFF1A1A1F.toInt())
+                setStroke(dp(1), if (removeHamza) 0xFFD4AF37.toInt() else 0xFF24242A.toInt())
+            }
+        }
     }
 
     private fun ensureResultCard() {
         if (resultCardView != null) return
 
         val metrics = context.resources.displayMetrics
-        val daytime = isDaytime()
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(21), dp(16), dp(21), dp(16))
+            setPadding(dp(20), dp(14), dp(20), dp(16))
             elevation = dp(14).toFloat()
             visibility = View.GONE
         }
@@ -449,55 +549,83 @@ class OverlayController(
         }
 
         val tBadge = TextView(context).apply {
-            textSize = 14f
+            textSize = 13.5f
             typeface = camelRegular
-            setPadding(dp(12), dp(5), dp(12), dp(5))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
         }
         topicBadge = tBadge
         headerRow.addView(tBadge)
 
         val lText = TextView(context).apply {
-            textSize = 13f
+            textSize = 12.5f
             typeface = secondaryTypeface
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(8), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         latencyText = lText
         headerRow.addView(lText)
 
-        val cBadge = TextView(context).apply {
-            textSize = 13.5f
+        val hChip = TextView(context).apply {
+            textSize = 12.5f
             typeface = camelBold
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { onToggleHamzaClick() }
         }
-        copyStatusBadge = cBadge
-        headerRow.addView(cBadge)
+        hamzaChip = hChip
+        headerRow.addView(hChip)
+
+        val sBtn = TextView(context).apply {
+            text = "📷 ${context.getString(R.string.action_screenshot)}"
+            textSize = 12.5f
+            typeface = camelBold
+            setTextColor(0xFFD4AF37.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0xFF24242A.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { onScreenshotClick() }
+        }
+        screenshotBtn = sBtn
+        headerRow.addView(sBtn)
 
         card.addView(headerRow)
 
-        val hView = TextView(context).apply {
-            textSize = 12.5f
+        val banner = TextView(context).apply {
+            textSize = 13f
             typeface = secondaryTypeface
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(8)
+                topMargin = dp(6)
             }
         }
-        heardTextView = hView
-        card.addView(hView)
+        correctionBanner = banner
+        card.addView(banner)
 
-        val maxScrollHeight = (metrics.heightPixels * 0.25f).toInt().coerceAtLeast(dp(110))
+        val maxScrollHeight = (metrics.heightPixels * 0.24f).toInt().coerceAtLeast(dp(96))
         val scrollWrapper = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(10)
-                bottomMargin = dp(16)
+                bottomMargin = dp(14)
             }
         }
         val scrollView = object : ScrollView(context) {
@@ -508,9 +636,9 @@ class OverlayController(
         }
 
         val answerView = TextView(context).apply {
-            textSize = 24f
+            textSize = 25f
             typeface = camelBold
-            setLineSpacing(dp(6).toFloat(), 1.1f)
+            setLineSpacing(dp(6).toFloat(), 1.12f)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -521,7 +649,43 @@ class OverlayController(
         scrollWrapper.addView(scrollView)
         card.addView(scrollWrapper)
 
-        val actionsRow = LinearLayout(context).apply {
+        val fbRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+
+        val approveBtn = createActionButton(
+            label = "✓ ${context.getString(R.string.action_correct)}",
+            textColor = 0xFFFFFFFF.toInt(),
+            bgColor = 0xFF047857.toInt(),
+            strokeColor = 0xFF34D399.toInt(),
+        ) {
+            onApproveClick()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+        }
+
+        val rejectBtn = createActionButton(
+            label = "✕ ${context.getString(R.string.action_wrong)}",
+            textColor = 0xFFFFFFFF.toInt(),
+            bgColor = 0xFFB91C1C.toInt(),
+            strokeColor = 0xFFEF4444.toInt(),
+        ) {
+            onRejectClick()
+        }
+
+        fbRow.addView(approveBtn)
+        fbRow.addView(rejectBtn)
+        feedbackRow = fbRow
+        card.addView(fbRow)
+
+        val actRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -530,60 +694,34 @@ class OverlayController(
             )
         }
 
-        fun createButton(
-            label: String,
-            textColor: Int,
-            bgColor: Int,
-            strokeColor: Int,
-            onClick: () -> Unit,
-        ): TextView {
-            return TextView(context).apply {
-                text = label
-                textSize = 16f
-                typeface = camelBold
-                setTextColor(textColor)
-                gravity = Gravity.CENTER
-                minHeight = dp(50)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(16), dp(8), dp(16), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(13).toFloat()
-                    setColor(bgColor)
-                    setStroke(dp(1), strokeColor)
-                }
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { onClick() }
-            }
-        }
-
-        val copyBtn = createButton(
+        val copyBtn = createActionButton(
             label = context.getString(R.string.action_copy),
-            textColor = if (daytime) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt(),
-            bgColor = if (daytime) 0xFF9C7B28.toInt() else 0xFFD4AF37.toInt(),
-            strokeColor = if (daytime) 0xFF9C7B28.toInt() else 0xFFD4AF37.toInt(),
+            textColor = 0xFF09090B.toInt(),
+            bgColor = 0xFFD4AF37.toInt(),
+            strokeColor = 0xFFD4AF37.toInt(),
         ) {
             if (currentDisplayedAnswer.isNotBlank()) {
                 onCopyClick(currentDisplayedAnswer)
             }
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(13)
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
         }
 
-        val hideBtn = createButton(
+        val hideBtn = createActionButton(
             label = context.getString(R.string.action_hide),
-            textColor = if (daytime) 0xFF646058.toInt() else 0xFF9E998E.toInt(),
-            bgColor = if (daytime) 0xFFF3EFE6.toInt() else 0xFF1A1A1F.toInt(),
-            strokeColor = if (daytime) 0xFFE5DFD2.toInt() else 0xFF24242A.toInt(),
+            textColor = 0xFF9E998E.toInt(),
+            bgColor = 0xFF1A1A1F.toInt(),
+            strokeColor = 0xFF24242A.toInt(),
         ) {
             hideResult()
         }
 
-        actionsRow.addView(copyBtn)
-        actionsRow.addView(hideBtn)
-        card.addView(actionsRow)
+        actRow.addView(copyBtn)
+        actRow.addView(hideBtn)
+        actionsRow = actRow
+        card.addView(actRow)
 
-        val cardWidth = (metrics.widthPixels - dp(26)).coerceAtLeast(dp(260))
+        val cardWidth = (metrics.widthPixels - dp(24)).coerceAtLeast(dp(270))
         val params = WindowManager.LayoutParams(
             cardWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -592,11 +730,38 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(21)
+            y = dp(18)
         }
 
         resultCardView = card
         runCatching { windowManager.addView(card, params) }
+    }
+
+    private fun createActionButton(
+        label: String,
+        textColor: Int,
+        bgColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit,
+    ): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 15.5f
+            typeface = camelBold
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(13).toFloat()
+                setColor(bgColor)
+                setStroke(dp(1), strokeColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { onClick() }
+        }
     }
 
     fun destroy() {
