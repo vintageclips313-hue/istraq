@@ -6,6 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: istraq-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-apk:
     runs-on: ubuntu-latest
@@ -46,7 +50,7 @@ jobs:
       - name: Run Unit Tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon
+          ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache
 
       - name: Build Signed Release APK
         env:
@@ -54,7 +58,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
 
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
