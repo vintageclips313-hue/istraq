@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.IBinder
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -13,17 +14,20 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AppContainer
 
 class IstraqTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        AppContainer.ensureInitialized(this)
         updateTileUi()
     }
 
     override fun onClick() {
         super.onClick()
-        if (FloatingAssistantService.isRunning) {
+        AppContainer.ensureInitialized(this)
+        if (AppContainer.overlayStateHolder.isFloatingRunning) {
             stopService(Intent(this, FloatingAssistantService::class.java))
             updateTileUi(forceActive = false)
             return
@@ -46,12 +50,17 @@ class IstraqTileService : TileService() {
         }
 
         val serviceIntent = Intent(this, FloatingAssistantService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            updateTileUi(forceActive = true)
+        }.onFailure { err ->
+            AppContainer.crashLogManager.recordNonFatal("IstraqTileService", err)
+            openMainActivity()
         }
-        updateTileUi(forceActive = true)
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
@@ -75,7 +84,7 @@ class IstraqTileService : TileService() {
 
     private fun updateTileUi(forceActive: Boolean? = null) {
         val tile = qsTile ?: return
-        val active = forceActive ?: FloatingAssistantService.isRunning
+        val active = forceActive ?: AppContainer.overlayStateHolder.isFloatingRunning
         tile.label = getString(R.string.tile_label)
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

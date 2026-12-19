@@ -1,96 +1,231 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
+import com.example.data.local.GuidePackEntity
+import com.example.data.local.HistoryEntity
+import com.example.data.local.IstraqDao
+import com.example.data.local.IstraqDatabase
+import com.example.data.local.LearnedExampleEntity
+import com.example.data.local.LearnedTopicEntity
+import com.example.data.security.ApiKeyCipherStore
 import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.usecase.LearnedMemoryJsonUseCase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import org.json.JSONArray
-import org.json.JSONObject
 
-class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
+class PreferencesRepositoryImpl(
+    context: Context,
+    private val dao: IstraqDao = IstraqDatabase.getInstance(context).istraqDao(),
+    private val keyCipherStore: ApiKeyCipherStore = ApiKeyCipherStore(context),
+) : PreferencesRepository {
+
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val memoryJsonUseCase = LearnedMemoryJsonUseCase()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    init {
-        migrateLegacyKeysIfNeeded()
-    }
+    @Volatile
+    private var cachedHistory: List<HistoryItem> = emptyList()
 
-    private val _state = MutableStateFlow(readSnapshot())
+    @Volatile
+    private var cachedTopics: List<LearnedTopic> = emptyList()
+
+    @Volatile
+    private var cachedExamples: List<LearnedExample> = emptyList()
+
+    @Volatile
+    private var cachedFileName: String = ""
+
+    @Volatile
+    private var cachedGuideInstruction: String = ""
+
+    private val _state = MutableStateFlow(PreferencesSnapshot())
     override val state: StateFlow<PreferencesSnapshot> = _state.asStateFlow()
 
-    override fun currentSnapshot(): PreferencesSnapshot = readSnapshot()
+    init {
+        migrateLegacyKeysToCipherStore()
+        seedLegacyDataIntoMemoryCache()
+        _state.value = buildSnapshotFromCache()
+        startRoomSyncAndMigration()
+    }
 
-    private fun migrateLegacyKeysIfNeeded() {
+    override fun currentSnapshot(): PreferencesSnapshot = _state.value
+
+    private fun migrateLegacyKeysToCipherStore() {
         val legacyKey = prefs.getString(KEY_LEGACY_API_KEY, "")?.trim().orEmpty()
-        if (legacyKey.isNotEmpty() && prefs.getString(keyForProviderApiKey(AiProvider.GEMINI), null).isNullOrEmpty()) {
-            prefs.edit()
-                .putString(keyForProviderApiKey(AiProvider.GEMINI), legacyKey)
-                .remove(KEY_LEGACY_API_KEY)
-                .apply()
+        if (legacyKey.isNotEmpty() && keyCipherStore.getApiKey(AiProvider.GEMINI).isEmpty()) {
+            keyCipherStore.saveApiKey(AiProvider.GEMINI, legacyKey)
         }
         val legacyModel = prefs.getString(KEY_LEGACY_MODEL_NAME, "")?.trim().orEmpty()
         if (legacyModel.isNotEmpty() && prefs.getString(keyForProviderModel(AiProvider.GEMINI), null).isNullOrEmpty()) {
-            prefs.edit()
-                .putString(keyForProviderModel(AiProvider.GEMINI), legacyModel)
-                .remove(KEY_LEGACY_MODEL_NAME)
-                .apply()
+            prefs.edit().putString(keyForProviderModel(AiProvider.GEMINI), legacyModel).apply()
         }
+
+        val editor = prefs.edit()
+            .remove(KEY_LEGACY_API_KEY)
+            .remove(KEY_LEGACY_MODEL_NAME)
+        AiProvider.entries.forEach { provider ->
+            val plainKeyPref = keyForProviderApiKey(provider)
+            val legacyPlain = prefs.getString(plainKeyPref, "")?.trim().orEmpty()
+            if (legacyPlain.isNotEmpty() && keyCipherStore.getApiKey(provider).isEmpty()) {
+                keyCipherStore.saveApiKey(provider, legacyPlain)
+            }
+            editor.remove(plainKeyPref)
+        }
+        editor.apply()
+    }
+
+    private fun seedLegacyDataIntoMemoryCache() {
+        if (prefs.getBoolean(KEY_ROOM_MIGRATED_V1, false)) return
+        cachedHistory = readLegacyHistory()
+        cachedTopics = readLegacyTopics()
+        cachedExamples = readLegacyExamples()
+        cachedFileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "")?.trim().orEmpty()
+        cachedGuideInstruction = prefs.getString(KEY_IMPORTED_INSTRUCTION, "")?.trim().orEmpty()
+    }
+
+    private fun startRoomSyncAndMigration() {
+        ioScope.launch {
+            runCatching {
+                if (!prefs.getBoolean(KEY_ROOM_MIGRATED_V1, false)) {
+                    val examplesToMigrate = readLegacyExamples()
+                    if (examplesToMigrate.isNotEmpty()) {
+                        dao.upsertExamples(examplesToMigrate.map { LearnedExampleEntity.fromDomain(it) })
+                    }
+                    val topicsToMigrate = readLegacyTopics()
+                    val legacyFileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "")?.trim().orEmpty()
+                    val legacyInstruction = prefs.getString(KEY_IMPORTED_INSTRUCTION, "")?.trim().orEmpty()
+                    if (topicsToMigrate.isNotEmpty()) {
+                        dao.upsertTopics(topicsToMigrate.map { LearnedTopicEntity.fromDomain(it) })
+                    }
+                    if (legacyFileName.isNotEmpty() || legacyInstruction.isNotEmpty()) {
+                        dao.upsertGuide(
+                            GuidePackEntity(
+                                id = GuidePackEntity.ACTIVE_GUIDE_ID,
+                                fileName = legacyFileName,
+                                systemInstruction = legacyInstruction,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+                    }
+                    val historyToMigrate = readLegacyHistory()
+                    if (historyToMigrate.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dao.insertHistoryList(
+                            historyToMigrate.mapIndexed { idx, item ->
+                                HistoryEntity(
+                                    topic = item.topic,
+                                    answer = item.answer,
+                                    elapsedMs = item.elapsedMs,
+                                    heard = item.heard,
+                                    timestamp = now - idx,
+                                )
+                            }
+                        )
+                    }
+                    prefs.edit()
+                        .putBoolean(KEY_ROOM_MIGRATED_V1, true)
+                        .remove(KEY_ANSWER_HISTORY)
+                        .remove(KEY_LEARNED_TOPICS)
+                        .remove(KEY_LEARNED_EXAMPLES)
+                        .remove(KEY_IMPORTED_FILE_NAME)
+                        .remove(KEY_IMPORTED_INSTRUCTION)
+                        .apply()
+                }
+            }.onFailure { err ->
+                Log.e(TAG, "Room migration failed", err)
+            }
+
+            combine(
+                dao.observeHistory(PreferencesSnapshot.MAX_HISTORY),
+                dao.observeLearnedTopics(),
+                dao.observeLearnedExamples(PreferencesSnapshot.MAX_LEARNED_EXAMPLES),
+                dao.observeActiveGuide(),
+            ) { historyEntities, topicEntities, exampleEntities, guide ->
+                cachedHistory = historyEntities.map { it.toDomain() }
+                cachedTopics = topicEntities.map { it.toDomain() }
+                cachedExamples = exampleEntities.map { it.toDomain() }
+                cachedFileName = guide?.fileName.orEmpty()
+                cachedGuideInstruction = guide?.systemInstruction.orEmpty()
+                buildSnapshotFromCache()
+            }.collect { updatedSnapshot ->
+                _state.value = updatedSnapshot
+            }
+        }
+    }
+
+    suspend fun findSimilarExamplesForQuery(topic: String, keyword: String, limit: Int = 8): List<LearnedExample> {
+        return runCatching {
+            dao.findSimilarExamples(topic = topic.trim(), keyword = keyword.trim(), limit = limit)
+                .map { it.toDomain() }
+        }.getOrDefault(emptyList())
     }
 
     override fun setRemoveHamza(removeHamza: Boolean) {
         prefs.edit().putBoolean(KEY_REMOVE_HAMZA, removeHamza).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setManualTopic(topic: String) {
         val sanitized = topic.trim().ifEmpty { PreferencesSnapshot.MODE_AUTO }
         prefs.edit().putString(KEY_MANUAL_TOPIC, sanitized).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setUseGoogleSearch(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_USE_GOOGLE_SEARCH, enabled).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setThinkingMode(mode: ThinkingMode) {
         prefs.edit().putString(KEY_THINKING_MODE, mode.prefValue).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setAutoStopOnSilence(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_STOP_SILENCE, enabled).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setVoiceInputMode(mode: VoiceInputMode) {
         prefs.edit().putString(KEY_VOICE_INPUT_MODE, mode.prefValue).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setShowScreenshotInPill(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_SCREENSHOT_IN_PILL, enabled).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
-    override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
-        prefs.edit().putString(KEY_SCREEN_CAPTURE_MODE, mode.prefValue).apply()
-        _state.value = readSnapshot()
+    override fun setPillScale(scale: Float) {
+        val clamped = scale.coerceIn(0.75f, 1.35f)
+        prefs.edit().putFloat(KEY_PILL_SCALE, clamped).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun setPillAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0.35f, 1.0f)
+        prefs.edit().putFloat(KEY_PILL_ALPHA, clamped).apply()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun setSelectedProvider(provider: AiProvider) {
         prefs.edit().putString(KEY_SELECTED_PROVIDER, provider.prefValue).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun saveProviderConfig(
@@ -99,41 +234,44 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         modelName: String,
         customBaseUrl: String,
     ) {
+        keyCipherStore.saveApiKey(provider, apiKey)
         val cleanModel = modelName.trim().ifEmpty { provider.defaultModel }
         val editor = prefs.edit()
             .putString(KEY_SELECTED_PROVIDER, provider.prefValue)
-            .putString(keyForProviderApiKey(provider), apiKey.trim())
             .putString(keyForProviderModel(provider), cleanModel)
         if (provider == AiProvider.CUSTOM) {
             editor.putString(KEY_CUSTOM_BASE_URL, customBaseUrl.trim())
         }
         editor.apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
     }
 
     override fun addHistoryItem(item: HistoryItem) {
         if (item.answer.isBlank()) return
-        val current = readHistory().toMutableList()
-        current.add(0, item)
-        val trimmed = current.take(PreferencesSnapshot.MAX_HISTORY)
-        val arr = JSONArray()
-        trimmed.forEach { entry ->
-            arr.put(
-                JSONObject().apply {
-                    put("topic", entry.topic)
-                    put("answer", entry.answer)
-                    put("elapsedMs", entry.elapsedMs)
-                    put("heard", entry.heard)
-                }
-            )
+        cachedHistory = (listOf(item) + cachedHistory).take(PreferencesSnapshot.MAX_HISTORY)
+        _state.value = buildSnapshotFromCache()
+        ioScope.launch {
+            runCatching {
+                dao.insertHistory(
+                    HistoryEntity(
+                        topic = item.topic,
+                        answer = item.answer,
+                        elapsedMs = item.elapsedMs,
+                        heard = item.heard,
+                        timestamp = System.currentTimeMillis(),
+                    )
+                )
+                dao.trimHistory(PreferencesSnapshot.MAX_HISTORY)
+            }
         }
-        prefs.edit().putString(KEY_ANSWER_HISTORY, arr.toString()).apply()
-        _state.value = readSnapshot()
     }
 
     override fun clearHistory() {
-        prefs.edit().putString(KEY_ANSWER_HISTORY, "[]").apply()
-        _state.value = readSnapshot()
+        cachedHistory = emptyList()
+        _state.value = buildSnapshotFromCache()
+        ioScope.launch {
+            runCatching { dao.clearHistory() }
+        }
     }
 
     override fun mergeImportedTopics(
@@ -142,12 +280,12 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         guideInstruction: String,
     ) {
         if (topics.isEmpty() && guideInstruction.isBlank()) return
-        // Replace old file-based guide topics cleanly so switching JSON packs never mixes old rules
-        val runtimeMap = readLearnedTopics()
+        val runtimeMap = cachedTopics
             .filterNot { it.fromFile }
             .associateBy { it.name }
             .toMutableMap()
 
+        val incomingEntities = mutableListOf<LearnedTopicEntity>()
         topics.forEach { incoming ->
             val cleanName = incoming.name.trim()
             if (cleanName.isNotEmpty()) {
@@ -156,7 +294,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
-                runtimeMap[cleanName] = LearnedTopic(
+                val topicModel = LearnedTopic(
                     name = cleanName,
                     patterns = mergedPatterns,
                     hitCount = existing?.hitCount ?: 0,
@@ -165,22 +303,40 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                     answerFormat = incoming.answerFormat,
                     letterRule = incoming.letterRule,
                 )
+                runtimeMap[cleanName] = topicModel
+                incomingEntities.add(LearnedTopicEntity.fromDomain(topicModel))
             }
         }
-        writeLearnedTopics(
-            topics = runtimeMap.values.toList(),
-            fileName = fileName.trim(),
-            guideInstruction = guideInstruction.trim(),
-        )
+
+        val cleanFile = fileName.trim()
+        val cleanInstr = guideInstruction.trim()
+        cachedTopics = runtimeMap.values
+            .sortedWith(compareByDescending<LearnedTopic> { it.fromFile }.thenByDescending { it.hitCount })
+        cachedFileName = cleanFile
+        cachedGuideInstruction = cleanInstr
         prefs.edit().putString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO).apply()
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
+
+        ioScope.launch {
+            runCatching {
+                dao.replaceGuidePack(
+                    topics = incomingEntities,
+                    guide = GuidePackEntity(
+                        id = GuidePackEntity.ACTIVE_GUIDE_ID,
+                        fileName = cleanFile,
+                        systemInstruction = cleanInstr,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
     }
 
     override fun recordLearnedQuestion(topic: String, pattern: String) {
         val cleanName = topic.trim()
         if (cleanName.isEmpty() || cleanName == PreferencesSnapshot.MODE_AUTO) return
 
-        val map = readLearnedTopics().associateBy { it.name }.toMutableMap()
+        val map = cachedTopics.associateBy { it.name }.toMutableMap()
         val existing = map[cleanName]
         val updatedPatterns = buildList {
             if (existing != null) addAll(existing.patterns)
@@ -189,8 +345,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                 add(cleanPattern)
             }
         }
-
-        map[cleanName] = LearnedTopic(
+        val updatedTopic = LearnedTopic(
             name = cleanName,
             patterns = updatedPatterns,
             hitCount = (existing?.hitCount ?: 0) + 1,
@@ -199,30 +354,31 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             answerFormat = existing?.answerFormat.orEmpty(),
             letterRule = existing?.letterRule.orEmpty(),
         )
-        val sorted = map.values
+        map[cleanName] = updatedTopic
+        cachedTopics = map.values
             .sortedWith(compareByDescending<LearnedTopic> { it.fromFile }.thenByDescending { it.hitCount })
             .take(MAX_LEARNED_TOPICS)
-        writeLearnedTopics(
-            topics = sorted,
-            fileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "").orEmpty(),
-            guideInstruction = prefs.getString(KEY_IMPORTED_INSTRUCTION, "").orEmpty(),
-        )
-        _state.value = readSnapshot()
+        _state.value = buildSnapshotFromCache()
+
+        ioScope.launch {
+            runCatching { dao.upsertTopic(LearnedTopicEntity.fromDomain(updatedTopic)) }
+        }
     }
 
     override fun clearLearnedTopics() {
-        prefs.edit()
-            .putString(KEY_LEARNED_TOPICS, "[]")
-            .putString(KEY_IMPORTED_FILE_NAME, "")
-            .putString(KEY_IMPORTED_INSTRUCTION, "")
-            .putString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
-            .apply()
-        _state.value = readSnapshot()
+        cachedTopics = emptyList()
+        cachedFileName = ""
+        cachedGuideInstruction = ""
+        prefs.edit().putString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO).apply()
+        _state.value = buildSnapshotFromCache()
+        ioScope.launch {
+            runCatching { dao.clearGuideAndTopics() }
+        }
     }
 
     override fun addLearnedExample(example: LearnedExample) {
         if (example.answer.isBlank()) return
-        val current = readLearnedExamples().toMutableList()
+        val current = cachedExamples.toMutableList()
         val previous = current.firstOrNull {
             it.id == example.id ||
                 (it.heard.equals(example.heard, ignoreCase = true) && it.topic == example.topic)
@@ -240,33 +396,46 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
                 (it.heard.equals(example.heard, ignoreCase = true) && it.topic == example.topic)
         }
         current.add(0, enrichedExample)
-        writeLearnedExamples(current.take(PreferencesSnapshot.MAX_LEARNED_EXAMPLES))
-        _state.value = readSnapshot()
+        cachedExamples = current.take(PreferencesSnapshot.MAX_LEARNED_EXAMPLES)
+        _state.value = buildSnapshotFromCache()
+
+        ioScope.launch {
+            runCatching {
+                dao.deleteDuplicateExamples(enrichedExample.heard, enrichedExample.topic, enrichedExample.id)
+                dao.upsertExample(LearnedExampleEntity.fromDomain(enrichedExample))
+            }
+        }
     }
 
     override fun updateLearnedExample(example: LearnedExample) {
         if (example.answer.isBlank()) return
-        val current = readLearnedExamples().toMutableList()
+        val current = cachedExamples.toMutableList()
         val idx = current.indexOfFirst { it.id == example.id }
         if (idx >= 0) {
             current[idx] = example
         } else {
             current.add(0, example)
         }
-        writeLearnedExamples(current.take(PreferencesSnapshot.MAX_LEARNED_EXAMPLES))
-        _state.value = readSnapshot()
+        cachedExamples = current.take(PreferencesSnapshot.MAX_LEARNED_EXAMPLES)
+        _state.value = buildSnapshotFromCache()
+
+        ioScope.launch {
+            runCatching { dao.upsertExample(LearnedExampleEntity.fromDomain(example)) }
+        }
     }
 
     override fun deleteLearnedExample(id: String) {
-        val updated = readLearnedExamples().filterNot { it.id == id }
-        writeLearnedExamples(updated)
-        _state.value = readSnapshot()
+        cachedExamples = cachedExamples.filterNot { it.id == id }
+        _state.value = buildSnapshotFromCache()
+        ioScope.launch {
+            runCatching { dao.deleteExampleById(id) }
+        }
     }
 
     override fun mergeLearnedExamples(examples: List<LearnedExample>) {
         if (examples.isEmpty()) return
         val merged = linkedMapOf<String, LearnedExample>()
-        (examples + readLearnedExamples()).forEach { item ->
+        (examples + cachedExamples).forEach { item ->
             val dedupeKey = "${item.topic.trim()}::${item.heard.trim()}"
             val existing = merged[dedupeKey]
             if (existing == null) {
@@ -284,58 +453,28 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         val sorted = merged.values
             .sortedByDescending { it.timestamp }
             .take(PreferencesSnapshot.MAX_LEARNED_EXAMPLES)
-        writeLearnedExamples(sorted)
-        _state.value = readSnapshot()
+        cachedExamples = sorted
+        _state.value = buildSnapshotFromCache()
+
+        ioScope.launch {
+            runCatching {
+                dao.clearExamples()
+                dao.upsertExamples(sorted.map { LearnedExampleEntity.fromDomain(it) })
+            }
+        }
     }
 
     override fun clearLearnedExamples() {
-        prefs.edit().putString(KEY_LEARNED_EXAMPLES, "[]").apply()
-        _state.value = readSnapshot()
-    }
-
-    private fun writeLearnedExamples(examples: List<LearnedExample>) {
-        val serialized = memoryJsonUseCase.exportToJson(examples)
-        prefs.edit().putString(KEY_LEARNED_EXAMPLES, serialized).apply()
-    }
-
-    private fun readLearnedExamples(): List<LearnedExample> {
-        val raw = prefs.getString(KEY_LEARNED_EXAMPLES, "[]") ?: "[]"
-        return memoryJsonUseCase.importFromJson(raw)
-    }
-
-    private fun writeLearnedTopics(
-        topics: List<LearnedTopic>,
-        fileName: String,
-        guideInstruction: String,
-    ) {
-        val arr = JSONArray()
-        topics.forEach { topic ->
-            val patternsArr = JSONArray()
-            topic.patterns.forEach { patternsArr.put(it) }
-            arr.put(
-                JSONObject().apply {
-                    put("name", topic.name)
-                    put("patterns", patternsArr)
-                    put("hitCount", topic.hitCount)
-                    put("fromFile", topic.fromFile)
-                    put("description", topic.description)
-                    put("answerFormat", topic.answerFormat)
-                    put("letterRule", topic.letterRule)
-                }
-            )
+        cachedExamples = emptyList()
+        _state.value = buildSnapshotFromCache()
+        ioScope.launch {
+            runCatching { dao.clearExamples() }
         }
-        prefs.edit()
-            .putString(KEY_LEARNED_TOPICS, arr.toString())
-            .putString(KEY_IMPORTED_FILE_NAME, fileName)
-            .putString(KEY_IMPORTED_INSTRUCTION, guideInstruction)
-            .apply()
     }
 
-    private fun readSnapshot(): PreferencesSnapshot {
+    private fun buildSnapshotFromCache(): PreferencesSnapshot {
         val selectedProvider = AiProvider.fromPref(prefs.getString(KEY_SELECTED_PROVIDER, null))
-        val apiKeys = AiProvider.entries.associateWith { provider ->
-            prefs.getString(keyForProviderApiKey(provider), "")?.trim().orEmpty()
-        }
+        val apiKeys = keyCipherStore.getAllKeys()
         val models = AiProvider.entries.associateWith { provider ->
             prefs.getString(keyForProviderModel(provider), "")?.trim().orEmpty()
                 .ifEmpty { provider.defaultModel }
@@ -348,21 +487,27 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
             customBaseUrl = prefs.getString(KEY_CUSTOM_BASE_URL, "")?.trim().orEmpty(),
             voiceInputMode = VoiceInputMode.fromPref(prefs.getString(KEY_VOICE_INPUT_MODE, null)),
             showScreenshotInPill = prefs.getBoolean(KEY_SHOW_SCREENSHOT_IN_PILL, true),
-            screenCaptureMode = ScreenCaptureMode.fromPref(prefs.getString(KEY_SCREEN_CAPTURE_MODE, null)),
+            pillScale = prefs.getFloat(KEY_PILL_SCALE, 1.0f).coerceIn(0.75f, 1.35f),
+            pillAlpha = prefs.getFloat(KEY_PILL_ALPHA, 0.94f).coerceIn(0.35f, 1.0f),
             manualTopic = prefs.getString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
                 ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.MODE_AUTO },
             useGoogleSearch = prefs.getBoolean(KEY_USE_GOOGLE_SEARCH, true),
             thinkingMode = ThinkingMode.fromPref(prefs.getString(KEY_THINKING_MODE, null)),
             autoStopOnSilence = prefs.getBoolean(KEY_AUTO_STOP_SILENCE, true),
-            history = readHistory(),
-            learnedTopics = readLearnedTopics(),
-            learnedExamples = readLearnedExamples(),
-            importedFileName = prefs.getString(KEY_IMPORTED_FILE_NAME, "")?.trim().orEmpty(),
-            importedGuideInstruction = prefs.getString(KEY_IMPORTED_INSTRUCTION, "")?.trim().orEmpty(),
+            history = cachedHistory,
+            learnedTopics = cachedTopics,
+            learnedExamples = cachedExamples,
+            importedFileName = cachedFileName,
+            importedGuideInstruction = cachedGuideInstruction,
         )
     }
 
-    private fun readLearnedTopics(): List<LearnedTopic> {
+    private fun readLegacyExamples(): List<LearnedExample> {
+        val raw = prefs.getString(KEY_LEARNED_EXAMPLES, "[]") ?: "[]"
+        return memoryJsonUseCase.importFromJson(raw)
+    }
+
+    private fun readLegacyTopics(): List<LearnedTopic> {
         val raw = prefs.getString(KEY_LEARNED_TOPICS, "[]") ?: "[]"
         return try {
             val arr = JSONArray(raw)
@@ -399,7 +544,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         }
     }
 
-    private fun readHistory(): List<HistoryItem> {
+    private fun readLegacyHistory(): List<HistoryItem> {
         val raw = prefs.getString(KEY_ANSWER_HISTORY, "[]") ?: "[]"
         return try {
             val arr = JSONArray(raw)
@@ -428,7 +573,9 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
     private fun keyForProviderModel(provider: AiProvider): String = "model_name_${provider.prefValue}"
 
     companion object {
+        private const val TAG = "PreferencesRepoImpl"
         private const val PREFS_NAME = "istraq_prefs"
+        private const val KEY_ROOM_MIGRATED_V1 = "room_migrated_v1"
         private const val KEY_REMOVE_HAMZA = "remove_hamza"
         private const val KEY_LEGACY_API_KEY = "api_key"
         private const val KEY_LEGACY_MODEL_NAME = "model_name"
@@ -436,7 +583,8 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
         private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
         private const val KEY_VOICE_INPUT_MODE = "voice_input_mode"
         private const val KEY_SHOW_SCREENSHOT_IN_PILL = "show_screenshot_in_pill"
-        private const val KEY_SCREEN_CAPTURE_MODE = "screen_capture_mode"
+        private const val KEY_PILL_SCALE = "pill_scale"
+        private const val KEY_PILL_ALPHA = "pill_alpha"
         private const val KEY_MANUAL_TOPIC = "manual_topic"
         private const val KEY_USE_GOOGLE_SEARCH = "use_google_search"
         private const val KEY_THINKING_MODE = "thinking_mode"

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -11,23 +13,42 @@ import android.util.Log
 import kotlin.math.roundToInt
 
 class AndroidSpeechRecognizerHelper(private val context: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+
+    @Volatile
     private var latestRmsAmplitude: Int = 0
+
+    @Volatile
     private var isListening: Boolean = false
+
+    @Volatile
     private var lastPartialText: String = ""
 
     fun getCurrentAmplitude(): Int = latestRmsAmplitude
 
     fun startListening(
         vocabularyHint: String,
+        onStarted: () -> Unit = {},
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit,
     ): Boolean {
         if (!isAvailable(context)) return false
-        cancel()
+        runOnMainSyncOrPost {
+            startListeningOnMain(vocabularyHint, onStarted, onFinalResult, onError)
+        }
+        return true
+    }
 
-        return try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+    private fun startListeningOnMain(
+        vocabularyHint: String,
+        onStarted: () -> Unit,
+        onFinalResult: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        cancelOnMain()
+        try {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
             lastPartialText = ""
             latestRmsAmplitude = 0
             isListening = true
@@ -36,7 +57,6 @@ class AndroidSpeechRecognizerHelper(private val context: Context) {
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
                 override fun onRmsChanged(rmsdB: Float) {
-                    // Map [-2..10] dB into [0..14000] scale matching MediaRecorder amplitude
                     val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     latestRmsAmplitude = (norm * 14000f).roundToInt()
                 }
@@ -52,7 +72,7 @@ class AndroidSpeechRecognizerHelper(private val context: Context) {
                     latestRmsAmplitude = 0
                     val partial = lastPartialText.trim()
                     if (partial.isNotEmpty() && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)) {
-                        onFinalResult(partial)
+                        runCatching { onFinalResult(partial) }
                         return
                     }
                     val message = when (error) {
@@ -62,7 +82,7 @@ class AndroidSpeechRecognizerHelper(private val context: Context) {
                         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "تعذر التفريغ المحلي، تحقق من الشبكة"
                         else -> "تعذر التفريغ الصوتي ($error)"
                     }
-                    onError(message)
+                    runCatching { onError(message) }
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -72,9 +92,9 @@ class AndroidSpeechRecognizerHelper(private val context: Context) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val best = matches?.firstOrNull()?.trim().orEmpty().ifEmpty { lastPartialText.trim() }
                     if (best.isEmpty()) {
-                        onError("لم يتم التقاط كلام واضح")
+                        runCatching { onError("لم يتم التقاط كلام واضح") }
                     } else {
-                        onFinalResult(best)
+                        runCatching { onFinalResult(best) }
                     }
                 }
 
@@ -108,25 +128,41 @@ class AndroidSpeechRecognizerHelper(private val context: Context) {
 
             speechRecognizer = recognizer
             recognizer.startListening(intent)
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start Android SpeechRecognizer", e)
-            cancel()
-            false
+            onStarted()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start Android SpeechRecognizer", t)
+            cancelOnMain()
+            onError("تعذر تشغيل التفريغ الصوتي المحلي")
         }
     }
 
     fun stopListening() {
-        runCatching { speechRecognizer?.stopListening() }
+        runOnMainSyncOrPost {
+            runCatching { speechRecognizer?.stopListening() }
+        }
     }
 
     fun cancel() {
+        runOnMainSyncOrPost {
+            cancelOnMain()
+        }
+    }
+
+    private fun cancelOnMain() {
         isListening = false
         latestRmsAmplitude = 0
         lastPartialText = ""
         runCatching { speechRecognizer?.cancel() }
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
+    }
+
+    private fun runOnMainSyncOrPost(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     companion object {

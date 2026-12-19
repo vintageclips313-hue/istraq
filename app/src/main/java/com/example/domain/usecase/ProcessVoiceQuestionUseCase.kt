@@ -3,9 +3,11 @@ package com.example.domain.usecase
 import com.example.domain.model.ArabicLetterRuleMatcher
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
+import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
+import com.example.domain.repository.ArabicLexiconRepository
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 
@@ -14,6 +16,7 @@ class ProcessVoiceQuestionUseCase(
     private val voiceAssistantGateway: VoiceAssistantGateway,
     private val sessionContextUseCase: ManageSessionContextUseCase,
     private val formatArabicAnswerUseCase: FormatArabicAnswerUseCase,
+    private val arabicLexiconRepository: ArabicLexiconRepository? = null,
 ) {
     suspend operator fun invoke(audioBytes: ByteArray): VoiceQueryResult {
         if (audioBytes.isEmpty()) {
@@ -44,7 +47,7 @@ class ProcessVoiceQuestionUseCase(
                 isError = true,
             )
         }
-        val (contextHint, config) = buildContextAndConfig()
+        val (contextHint, config) = buildContextAndConfig(spokenHintText = cleaned)
         val rawResult = voiceAssistantGateway.askFromText(
             spokenText = cleaned,
             contextHint = contextHint,
@@ -194,7 +197,7 @@ class ProcessVoiceQuestionUseCase(
         )
     }
 
-    private fun buildContextAndConfig(): Pair<String, AiRequestConfig> {
+    private fun buildContextAndConfig(spokenHintText: String = ""): Pair<String, AiRequestConfig> {
         val snapshot = preferencesRepository.currentSnapshot()
         val contextHint = sessionContextUseCase.buildContextHint(
             manualTopic = snapshot.manualTopic,
@@ -213,8 +216,30 @@ class ProcessVoiceQuestionUseCase(
                 it.name.trim().equals(snapshot.manualTopic.trim(), ignoreCase = true)
             }
         } else {
-            null
+            snapshot.learnedTopics.firstOrNull { topic ->
+                spokenHintText.isNotBlank() && spokenHintText.contains(topic.name.trim(), ignoreCase = true)
+            }
         }
+        val activeRuleText = pinnedTopicSpec?.let {
+            listOf(it.description, it.patterns.joinToString(" "))
+                .filter { part -> part.isNotBlank() }
+                .joinToString(" ")
+        }.orEmpty()
+        val activeLetterRule = pinnedTopicSpec?.letterRule.orEmpty()
+        val constraintKind = ArabicLetterRuleMatcher.detectConstraint(
+            topic = pinnedTopicSpec?.name ?: snapshot.manualTopic,
+            ruleText = activeRuleText,
+            explicitRuleKey = activeLetterRule,
+        )
+        val lexiconHint = if (arabicLexiconRepository != null && spokenHintText.isNotBlank()) {
+            arabicLexiconRepository.queryForHint(
+                spokenOrTopicText = spokenHintText,
+                constraintKind = constraintKind,
+            )
+        } else {
+            LexiconQueryHint()
+        }
+
         val whisperCreds = snapshot.whisperCredentials()
         val config = AiRequestConfig(
             provider = snapshot.selectedProvider,
@@ -227,12 +252,11 @@ class ProcessVoiceQuestionUseCase(
             whisperProvider = whisperCreds?.first,
             whisperApiKey = whisperCreds?.second.orEmpty(),
             vocabularyHint = vocabHint,
-            activeTopicRuleText = pinnedTopicSpec?.let {
-                listOf(it.description, it.patterns.joinToString(" "))
-                    .filter { part -> part.isNotBlank() }
-                    .joinToString(" ")
-            }.orEmpty(),
-            activeTopicLetterRule = pinnedTopicSpec?.letterRule.orEmpty(),
+            activeTopicRuleText = activeRuleText,
+            activeTopicLetterRule = activeLetterRule,
+            lexiconCandidates = lexiconHint.candidates,
+            lexiconDefinitions = lexiconHint.matchedDefinitions,
+            lexiconCollocations = lexiconHint.matchedCollocations,
         )
         return contextHint to config
     }

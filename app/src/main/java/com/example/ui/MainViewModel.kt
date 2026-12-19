@@ -19,8 +19,8 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
+import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
@@ -61,7 +61,8 @@ data class MainUiState(
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
     val showScreenshotInPill: Boolean = true,
-    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.AUTO_ACCESSIBILITY_FIRST,
+    val pillScale: Float = 1.0f,
+    val pillAlpha: Float = 0.94f,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val useGoogleSearch: Boolean = true,
     val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
@@ -73,6 +74,8 @@ data class MainUiState(
     val importedGuideInstruction: String = "",
     val sessionTurns: List<SessionTurn> = emptyList(),
     val dominantTopic: String = "عام",
+    val lexiconStatus: LexiconStatus = LexiconStatus(),
+    val lastCrashLog: String = "",
 ) {
     val activeGuideLabel: String
         get() = importedFileName.substringBeforeLast('.').trim().ifEmpty { "عام" }
@@ -90,11 +93,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val prefsRepo = AppContainer.preferencesRepository
+    private val lexiconRepo = AppContainer.lexiconRepository
+    private val crashLogManager = AppContainer.crashLogManager
+    private val overlayStateHolder = AppContainer.overlayStateHolder
     private val importGuideUseCase = AppContainer.importQuestionGuideUseCase
     private val memoryJsonUseCase = AppContainer.learnedMemoryJsonUseCase
     private val gateway = AppContainer.voiceAssistantGateway
     val sessionContextUseCase: ManageSessionContextUseCase = AppContainer.sessionContextUseCase
+
     private val _permissions = MutableStateFlow(readPermissions(application))
+    private val _lastCrashLog = MutableStateFlow(crashLogManager.readCrashLog())
 
     private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
@@ -105,17 +113,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _connectionTestState = MutableStateFlow<ConnectionTestUiState>(ConnectionTestUiState.Idle)
     val connectionTestState: StateFlow<ConnectionTestUiState> = _connectionTestState.asStateFlow()
 
-    val uiState: StateFlow<MainUiState> = combine(
+    private val runtimeFlagsFlow = combine(
         _permissions,
-        FloatingAssistantService.isRunningFlow,
-        IstraqAccessibilityService.isConnectedFlow,
+        overlayStateHolder.isFloatingServiceRunning,
+        overlayStateHolder.isAccessibilityConnected,
+        lexiconRepo.status,
+        _lastCrashLog,
+    ) { permissions, isRunning, isAccessibility, lexStatus, crashLog ->
+        RuntimeBundle(
+            permissions = permissions,
+            isRunning = isRunning,
+            isAccessibility = isAccessibility || IstraqAccessibilityService.isConnected,
+            lexiconStatus = lexStatus,
+            crashLog = crashLog,
+        )
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        runtimeFlagsFlow,
         prefsRepo.state,
         sessionContextUseCase.sessionTurns,
-    ) { permissions, isRunning, isAccessibility, snapshot, turns ->
+    ) { runtime, snapshot, turns ->
         MainUiState(
-            permissions = permissions,
-            isServiceRunning = isRunning,
-            isAccessibilityEnabled = isAccessibility,
+            permissions = runtime.permissions,
+            isServiceRunning = runtime.isRunning,
+            isAccessibilityEnabled = runtime.isAccessibility,
             removeHamza = snapshot.removeHamza,
             selectedProvider = snapshot.selectedProvider,
             providerApiKeys = snapshot.providerApiKeys,
@@ -123,7 +145,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customBaseUrl = snapshot.customBaseUrl,
             voiceInputMode = snapshot.voiceInputMode,
             showScreenshotInPill = snapshot.showScreenshotInPill,
-            screenCaptureMode = snapshot.screenCaptureMode,
+            pillScale = snapshot.pillScale,
+            pillAlpha = snapshot.pillAlpha,
             manualTopic = snapshot.manualTopic,
             useGoogleSearch = snapshot.useGoogleSearch,
             thinkingMode = snapshot.thinkingMode,
@@ -135,6 +158,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedGuideInstruction = snapshot.importedGuideInstruction,
             sessionTurns = turns,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
+            lexiconStatus = runtime.lexiconStatus,
+            lastCrashLog = runtime.crashLog,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -142,12 +167,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = buildInitialState(application),
     )
 
+    private data class RuntimeBundle(
+        val permissions: PermissionsUiState,
+        val isRunning: Boolean,
+        val isAccessibility: Boolean,
+        val lexiconStatus: LexiconStatus,
+        val crashLog: String,
+    )
+
     private fun buildInitialState(app: Application): MainUiState {
         val snap = prefsRepo.currentSnapshot()
         return MainUiState(
             permissions = readPermissions(app),
-            isServiceRunning = FloatingAssistantService.isRunning,
-            isAccessibilityEnabled = IstraqAccessibilityService.isConnected,
+            isServiceRunning = overlayStateHolder.isFloatingRunning,
+            isAccessibilityEnabled = overlayStateHolder.isAccessibilityConnected.value || IstraqAccessibilityService.isConnected,
             removeHamza = snap.removeHamza,
             selectedProvider = snap.selectedProvider,
             providerApiKeys = snap.providerApiKeys,
@@ -155,7 +188,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customBaseUrl = snap.customBaseUrl,
             voiceInputMode = snap.voiceInputMode,
             showScreenshotInPill = snap.showScreenshotInPill,
-            screenCaptureMode = snap.screenCaptureMode,
+            pillScale = snap.pillScale,
+            pillAlpha = snap.pillAlpha,
             manualTopic = snap.manualTopic,
             useGoogleSearch = snap.useGoogleSearch,
             thinkingMode = snap.thinkingMode,
@@ -167,11 +201,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedGuideInstruction = snap.importedGuideInstruction,
             sessionTurns = sessionContextUseCase.sessionTurns.value,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
+            lexiconStatus = lexiconRepo.status.value,
+            lastCrashLog = crashLogManager.readCrashLog(),
         )
     }
 
     fun refreshPermissions() {
         _permissions.value = readPermissions(getApplication())
+        overlayStateHolder.setAccessibilityConnected(IstraqAccessibilityService.isConnected)
+        _lastCrashLog.value = crashLogManager.readCrashLog()
+    }
+
+    fun clearCrashLog() {
+        crashLogManager.clearCrashLog()
+        _lastCrashLog.value = ""
+    }
+
+    fun importLexiconFromUri(uri: Uri, onComplete: (Result<LexiconStatus>) -> Unit) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val fileName = resolveFileName(app, uri)
+            val result = lexiconRepo.importFromUri(uri, fileName)
+            onComplete(result)
+        }
+    }
+
+    fun deleteLexicon() {
+        lexiconRepo.deleteLexicon()
     }
 
     fun selectMode(mode: String) {
@@ -296,7 +352,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         customBaseUrl: String,
         voiceInputMode: VoiceInputMode,
         showScreenshotInPill: Boolean,
-        screenCaptureMode: ScreenCaptureMode,
+        pillScale: Float,
+        pillAlpha: Float,
         removeHamza: Boolean,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
@@ -311,7 +368,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         prefsRepo.setVoiceInputMode(voiceInputMode)
         prefsRepo.setShowScreenshotInPill(showScreenshotInPill)
-        prefsRepo.setScreenCaptureMode(screenCaptureMode)
+        prefsRepo.setPillScale(pillScale)
+        prefsRepo.setPillAlpha(pillAlpha)
         prefsRepo.setRemoveHamza(removeHamza)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
         prefsRepo.setThinkingMode(thinkingMode)
@@ -322,7 +380,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun copyTextToClipboard(text: String) {
         val app = getApplication<Application>()
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("istraq_answer", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("istraq_text", text))
     }
 
     fun startFloatingService() {
@@ -343,7 +401,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!name.isNullOrBlank()) return name
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "ملف_الأسئلة" } ?: "ملف_الأسئلة"
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "ملف" } ?: "ملف"
     }
 
     private fun readPermissions(context: Context): PermissionsUiState {

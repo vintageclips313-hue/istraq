@@ -73,7 +73,6 @@ import com.example.R
 import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.usecase.ManageSessionContextUseCase
@@ -94,7 +93,10 @@ fun IstraqDashboardScreen(
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenAppInfoSettings: () -> Unit,
     onImportFileClick: () -> Unit,
+    onImportLexiconClick: () -> Unit,
+    onDeleteLexiconClick: () -> Unit,
     onExportMemoryClick: () -> Unit,
     onImportMemoryClick: () -> Unit,
     onSelectMode: (String) -> Unit,
@@ -103,7 +105,8 @@ fun IstraqDashboardScreen(
     onDeleteLearnedExample: (String) -> Unit,
     onClearLearnedExamples: () -> Unit,
     onClearHistory: () -> Unit,
-    onCopyHistoryItem: (String) -> Unit,
+    onCopyText: (String) -> Unit,
+    onClearCrashLog: () -> Unit,
     onFetchModels: (AiProvider, String, String) -> Unit,
     onTestConnection: (AiProvider, String, String, String) -> Unit,
     onClearConnectionTest: () -> Unit,
@@ -114,7 +117,8 @@ fun IstraqDashboardScreen(
         customBaseUrl: String,
         voiceInputMode: VoiceInputMode,
         showScreenshotInPill: Boolean,
-        screenCaptureMode: ScreenCaptureMode,
+        pillScale: Float,
+        pillAlpha: Float,
         removeHamza: Boolean,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
@@ -123,174 +127,193 @@ fun IstraqDashboardScreen(
     ) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
     var showKnowledgeSheet by remember { mutableStateOf(false) }
     var editingExample by remember { mutableStateOf<LearnedExample?>(null) }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Column(
+    if (showSettingsScreen) {
+        SettingsScreen(
+            uiState = uiState,
+            fetchedModels = fetchedModels,
+            isFetchingModels = isFetchingModels,
+            connectionTestState = connectionTestState,
+            snackbarHostState = snackbarHostState,
+            onBack = { showSettingsScreen = false },
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onOpenAppInfoSettings = onOpenAppInfoSettings,
+            onImportGuideClick = onImportFileClick,
+            onClearGuideClick = {
+                onClearLearnedTopics()
+                scope.launch {
+                    snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
+                }
+            },
+            onImportLexiconClick = onImportLexiconClick,
+            onDeleteLexiconClick = {
+                onDeleteLexiconClick()
+                scope.launch {
+                    snackbarHostState.showSnackbar("تم حذف المعجم المحلي")
+                }
+            },
+            onOpenKnowledgeMemory = {
+                showKnowledgeSheet = true
+            },
+            onCopyCrashLog = { log ->
+                onCopyText(log)
+                scope.launch {
+                    snackbarHostState.showSnackbar("تم نسخ سجل الأعطال")
+                }
+            },
+            onClearCrashLog = {
+                onClearCrashLog()
+                scope.launch {
+                    snackbarHostState.showSnackbar("تم مسح سجل الأعطال")
+                }
+            },
+            onFetchModels = onFetchModels,
+            onTestConnection = onTestConnection,
+            onProviderChanged = onClearConnectionTest,
+            onSave = { provider, key, model, baseUrl, voiceMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+                onSaveAllSettings(
+                    provider,
+                    key,
+                    model,
+                    baseUrl,
+                    voiceMode,
+                    showShot,
+                    pillScale,
+                    pillAlpha,
+                    removeHamza,
+                    useSearch,
+                    thinkingMode,
+                    autoStop,
+                    manualTopic,
+                )
+                showSettingsScreen = false
+                scope.launch {
+                    snackbarHostState.showSnackbar("تم حفظ الإعدادات")
+                }
+            },
+        )
+    } else {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            ) { innerPadding ->
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 21.dp, vertical = 13.dp),
-                    verticalArrangement = Arrangement.spacedBy(26.dp),
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    HeroHeader(
-                        isServiceRunning = uiState.isServiceRunning,
-                        learnedCount = uiState.learnedExamples.size,
-                        onOpenKnowledge = { showKnowledgeSheet = true },
-                        onOpenSettings = { showSettingsSheet = true },
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 21.dp, vertical = 13.dp),
+                        verticalArrangement = Arrangement.spacedBy(26.dp),
+                    ) {
+                        HeroHeader(
+                            isServiceRunning = uiState.isServiceRunning,
+                            learnedCount = uiState.learnedExamples.size,
+                            onOpenKnowledge = { showKnowledgeSheet = true },
+                            onOpenSettings = { showSettingsScreen = true },
+                        )
 
-                    PrimaryControlBlock(
-                        uiState = uiState,
-                        onStartFloatingClick = onStartFloatingClick,
-                        onStopFloatingClick = onStopFloatingClick,
-                        onRequestMicPermission = onRequestMicPermission,
-                        onRequestOverlayPermission = onRequestOverlayPermission,
-                    )
+                        PrimaryControlBlock(
+                            uiState = uiState,
+                            onStartFloatingClick = onStartFloatingClick,
+                            onStopFloatingClick = onStopFloatingClick,
+                            onRequestMicPermission = onRequestMicPermission,
+                            onRequestOverlayPermission = onRequestOverlayPermission,
+                        )
 
-                    LargeHistorySection(
-                        history = uiState.history,
-                        sessionContextUseCase = sessionContextUseCase,
-                        onClearHistory = {
-                            onClearHistory()
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم مسح السجل")
-                            }
-                        },
-                        onCopyItem = { answer ->
-                            onCopyHistoryItem(answer)
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم النسخ")
-                            }
-                        },
-                    )
+                        LargeHistorySection(
+                            history = uiState.history,
+                            sessionContextUseCase = sessionContextUseCase,
+                            onClearHistory = {
+                                onClearHistory()
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("تم مسح السجل")
+                                }
+                            },
+                            onCopyItem = { answer ->
+                                onCopyText(answer)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("تم النسخ")
+                                }
+                            },
+                        )
 
-                    Spacer(modifier = Modifier.height(21.dp))
+                        Spacer(modifier = Modifier.height(21.dp))
+                    }
                 }
             }
+        }
+    }
 
-            if (showKnowledgeSheet) {
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { showKnowledgeSheet = false },
-                    sheetState = sheetState,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    KnowledgeMemorySheetContent(
-                        learnedTopics = uiState.learnedTopics,
-                        learnedExamples = uiState.learnedExamples,
-                        importedFileName = uiState.importedFileName,
-                        manualTopic = uiState.manualTopic,
-                        sessionContextUseCase = sessionContextUseCase,
-                        onImportGuideClick = {
-                            showKnowledgeSheet = false
-                            onImportFileClick()
-                        },
-                        onClearGuideClick = {
-                            onClearLearnedTopics()
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
-                            }
-                        },
-                        onSelectMode = { mode -> onSelectMode(mode) },
-                        onExportMemoryClick = onExportMemoryClick,
-                        onImportMemoryClick = onImportMemoryClick,
-                        onEditExample = { ex -> editingExample = ex },
-                        onDeleteExample = { id ->
-                            onDeleteLearnedExample(id)
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم حذف المثال")
-                            }
-                        },
-                        onClearExamples = {
-                            onClearLearnedExamples()
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم مسح ذاكرة التعلّم")
-                            }
-                        },
-                    )
-                }
-            }
-
-            if (showSettingsSheet) {
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { showSettingsSheet = false },
-                    sheetState = sheetState,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    SettingsSheetContent(
-                        uiState = uiState,
-                        fetchedModels = fetchedModels,
-                        isFetchingModels = isFetchingModels,
-                        connectionTestState = connectionTestState,
-                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        onImportGuideClick = {
-                            showSettingsSheet = false
-                            onImportFileClick()
-                        },
-                        onClearGuideClick = {
-                            onClearLearnedTopics()
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
-                            }
-                        },
-                        onFetchModels = onFetchModels,
-                        onTestConnection = onTestConnection,
-                        onProviderChanged = onClearConnectionTest,
-                        onSave = { provider, key, model, baseUrl, voiceMode, showShot, captureMode, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
-                            onSaveAllSettings(
-                                provider,
-                                key,
-                                model,
-                                baseUrl,
-                                voiceMode,
-                                showShot,
-                                captureMode,
-                                removeHamza,
-                                useSearch,
-                                thinkingMode,
-                                autoStop,
-                                manualTopic,
-                            )
-                            showSettingsSheet = false
-                            scope.launch {
-                                snackbarHostState.showSnackbar("تم حفظ الإعدادات")
-                            }
-                        },
-                    )
-                }
-            }
-
-            editingExample?.let { target ->
-                EditLearnedExampleDialog(
-                    example = target,
-                    onDismiss = { editingExample = null },
-                    onSave = { updated ->
-                        onUpdateLearnedExample(updated)
-                        editingExample = null
+    if (showKnowledgeSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showKnowledgeSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                KnowledgeMemorySheetContent(
+                    learnedTopics = uiState.learnedTopics,
+                    learnedExamples = uiState.learnedExamples,
+                    importedFileName = uiState.importedFileName,
+                    manualTopic = uiState.manualTopic,
+                    sessionContextUseCase = sessionContextUseCase,
+                    onImportGuideClick = {
+                        showKnowledgeSheet = false
+                        onImportFileClick()
+                    },
+                    onClearGuideClick = {
+                        onClearLearnedTopics()
                         scope.launch {
-                            snackbarHostState.showSnackbar("تم تحديث المثال")
+                            snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
+                        }
+                    },
+                    onSelectMode = { mode -> onSelectMode(mode) },
+                    onExportMemoryClick = onExportMemoryClick,
+                    onImportMemoryClick = onImportMemoryClick,
+                    onEditExample = { ex -> editingExample = ex },
+                    onDeleteExample = { id ->
+                        onDeleteLearnedExample(id)
+                        scope.launch {
+                            snackbarHostState.showSnackbar("تم حذف المثال")
+                        }
+                    },
+                    onClearExamples = {
+                        onClearLearnedExamples()
+                        scope.launch {
+                            snackbarHostState.showSnackbar("تم مسح ذاكرة التعلّم")
                         }
                     },
                 )
             }
+        }
+    }
+
+    editingExample?.let { target ->
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            EditLearnedExampleDialog(
+                example = target,
+                onDismiss = { editingExample = null },
+                onSave = { updated ->
+                    onUpdateLearnedExample(updated)
+                    editingExample = null
+                    scope.launch {
+                        snackbarHostState.showSnackbar("تم تحديث المثال")
+                    }
+                },
+            )
         }
     }
 }
@@ -464,7 +487,8 @@ private fun PrimaryControlBlock(
             }
         }
 
-        val statusSummary = "${uiState.manualTopic} • ${uiState.activeGuideLabel} • ${uiState.learnedExamples.size} مثال في الذاكرة"
+        val lexiconTag = if (uiState.lexiconStatus.isLoaded) " • معجم محلي" else ""
+        val statusSummary = "${uiState.manualTopic} • ${uiState.activeGuideLabel} • ${uiState.learnedExamples.size} مثال$lexiconTag"
         Surface(
             shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.surface,

@@ -134,20 +134,20 @@ enum class VoiceInputMode(
     }
 }
 
-enum class ScreenCaptureMode(
-    val prefValue: String,
-    val labelAr: String,
-) {
-    AUTO_ACCESSIBILITY_FIRST("AUTO_ACCESSIBILITY", "تسهيل الوصول أولاً (بدون نافذة تأكيد)"),
-    ONE_SHOT_MEDIA_PROJECTION("MEDIA_PROJECTION", "مشاركة الشاشة لمرة واحدة");
+data class LexiconStatus(
+    val isLoaded: Boolean = false,
+    val wordCount: Int = 0,
+    val fileName: String = "",
+)
 
-    companion object {
-        fun fromPref(value: String?): ScreenCaptureMode {
-            val clean = value?.trim().orEmpty()
-            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) }
-                ?: AUTO_ACCESSIBILITY_FIRST
-        }
-    }
+data class LexiconQueryHint(
+    val candidates: List<String> = emptyList(),
+    val matchedDefinitions: List<String> = emptyList(),
+    val matchedCollocations: List<String> = emptyList(),
+    val lookupElapsedMs: Long = 0L,
+) {
+    val isEmpty: Boolean
+        get() = candidates.isEmpty() && matchedDefinitions.isEmpty() && matchedCollocations.isEmpty()
 }
 
 enum class ThinkingMode(val prefValue: String, val labelAr: String) {
@@ -222,7 +222,8 @@ data class PreferencesSnapshot(
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
     val showScreenshotInPill: Boolean = true,
-    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.AUTO_ACCESSIBILITY_FIRST,
+    val pillScale: Float = 1.0f,
+    val pillAlpha: Float = 0.94f,
     val manualTopic: String = MODE_AUTO,
     val useGoogleSearch: Boolean = true,
     val thinkingMode: ThinkingMode = ThinkingMode.HIGH,

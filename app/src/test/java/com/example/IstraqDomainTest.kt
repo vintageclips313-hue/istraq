@@ -1,15 +1,22 @@
 package com.example
 
+import com.example.data.ai.AiProviderClient
+import com.example.data.ai.GatewayRouter
+import com.example.data.ai.QueryPayload
+import com.example.data.ai.SpeechToTextEngine
 import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
+import com.example.domain.model.LetterConstraintKind
+import com.example.domain.model.LexiconQueryHint
+import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
+import com.example.domain.repository.ArabicLexiconRepository
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -240,7 +247,7 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `preferences snapshot resolves per-provider keys, models, custom base url, and whisper credentials`() {
+    fun `preferences snapshot resolves per-provider keys, models, custom base url, pill scale, and whisper credentials`() {
         val snap = PreferencesSnapshot(
             selectedProvider = AiProvider.ANTHROPIC,
             providerApiKeys = mapOf(
@@ -253,12 +260,16 @@ class IstraqDomainTest {
                 AiProvider.ANTHROPIC to "claude-sonnet-4-20250514",
             ),
             customBaseUrl = "https://my-proxy.example/v1",
+            pillScale = 1.15f,
+            pillAlpha = 0.85f,
         )
 
         assertEquals("sk-ant-test", snap.activeApiKey)
         assertEquals("claude-sonnet-4-20250514", snap.activeModelName)
         assertEquals("https://api.anthropic.com/v1", snap.activeBaseUrl)
         assertEquals(AiProvider.GROQ to "gsk-test", snap.whisperCredentials())
+        assertEquals(1.15f, snap.pillScale)
+        assertEquals(0.85f, snap.pillAlpha)
 
         val customSnap = snap.copy(selectedProvider = AiProvider.CUSTOM)
         assertEquals("https://my-proxy.example/v1", customSnap.activeBaseUrl)
@@ -271,7 +282,149 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `process voice, text, image, alternatives, confirmation, and correction loop work end to end`() = runTest {
+    fun `gateway router delegates providers, retries invalid letter constraints, and blends lexicon alternatives`() = runTest {
+        var geminiCalls = 0
+        var openAiCalls = 0
+        var anthropicCalls = 0
+        var lastOpenAiPrompt = ""
+
+        val fakeGemini = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+            ): VoiceQueryResult {
+                geminiCalls++
+                // 1st attempt returns invalid anagram, 2nd attempt corrects it
+                return if (geminiCalls == 1) {
+                    VoiceQueryResult(
+                        answer = "بحر / باب",
+                        topic = "بحر حرب",
+                        heard = "بحر حرب: ماء كثير / يابسة",
+                        check = "أول محاولة",
+                        elapsedMs = 100L,
+                        isError = false,
+                    )
+                } else {
+                    VoiceQueryResult(
+                        answer = "بحر / حبر",
+                        topic = "بحر حرب",
+                        heard = "بحر حرب: ماء كثير / كتابة",
+                        check = "تصحيح القيد",
+                        alternatives = listOf("ربح"),
+                        elapsedMs = 180L,
+                        isError = false,
+                    )
+                }
+            }
+
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(provider.suggestedModels)
+        }
+
+        val fakeOpenAi = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+            ): VoiceQueryResult {
+                openAiCalls++
+                lastOpenAiPrompt = promptText
+                return VoiceQueryResult(
+                    answer = "الذهب",
+                    topic = "عام",
+                    heard = "ما هو المعدن النفيس",
+                    alternatives = listOf("النحاس"),
+                    elapsedMs = 140L,
+                    isError = false,
+                )
+            }
+
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(listOf("gpt-4o-mini"))
+        }
+
+        val fakeAnthropic = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+            ): VoiceQueryResult {
+                anthropicCalls++
+                return VoiceQueryResult("بغداد", "جغرافيا", elapsedMs = 90L, isError = false)
+            }
+
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(provider.suggestedModels)
+        }
+
+        val fakeStt = object : SpeechToTextEngine {
+            override suspend fun transcribe(
+                audioBytes: ByteArray,
+                config: AiRequestConfig,
+                vocabularyHint: String,
+            ): Result<String> = Result.success("ما هو المعدن النفيس")
+        }
+
+        val router = GatewayRouter(
+            geminiClient = fakeGemini,
+            openAiClient = fakeOpenAi,
+            anthropicClient = fakeAnthropic,
+            sttEngine = fakeStt,
+            letterValidator = ArabicLetterValidator(),
+            lexiconLookup = { _, _ ->
+                LexiconQueryHint(
+                    candidates = listOf("الذهب", "الفضة", "البلاتين"),
+                    matchedDefinitions = listOf("الذهب: معدن أصفر نفيس"),
+                )
+            },
+        )
+
+        // 1. Gemini audio triggers conditional retry because 1st anagram is invalid, and keeps lexicon alternatives
+        val gemRes = router.askFromAudio(
+            audioBytes = byteArrayOf(1, 2, 3),
+            contextHint = "",
+            config = AiRequestConfig(
+                provider = AiProvider.GEMINI,
+                voiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+                lexiconCandidates = listOf("بحر / حبر", "رحب"),
+            ),
+        )
+        assertEquals(2, geminiCalls)
+        assertEquals("بحر / حبر", gemRes.answer)
+        assertTrue(gemRes.alternatives.contains("ربح"))
+        assertTrue(gemRes.alternatives.contains("رحب"))
+
+        // 2. OpenAI routes audio through STT first, runs lexiconLookup, picks AI best word and blends unused candidates
+        val openAiRes = router.askFromAudio(
+            audioBytes = byteArrayOf(4, 5),
+            contextHint = "",
+            config = AiRequestConfig(provider = AiProvider.OPENAI),
+        )
+        assertEquals(1, openAiCalls)
+        assertEquals("الذهب", openAiRes.answer)
+        assertTrue(lastOpenAiPrompt.contains("الذهب: معدن أصفر نفيس"))
+        assertTrue(openAiRes.alternatives.contains("الفضة"))
+        assertFalse(openAiRes.alternatives.contains("الذهب"))
+
+        // 3. Anthropic image routing
+        val antRes = router.askFromImage(
+            imageBytes = byteArrayOf(9, 8),
+            contextHint = "",
+            config = AiRequestConfig(provider = AiProvider.ANTHROPIC),
+        )
+        assertEquals(1, anthropicCalls)
+        assertEquals("بغداد", antRes.answer)
+    }
+
+    @Test
+    fun `process voice, text with local lexicon, image, alternatives, confirmation, and correction loop work end to end`() = runTest {
         val fakePrefs = FakePreferencesRepository(
             PreferencesSnapshot(
                 removeHamza = true,
@@ -363,12 +516,31 @@ class IstraqDomainTest {
             ): Result<String> = Result.success("تم الاتصال")
         }
 
+        val fakeLexicon = object : ArabicLexiconRepository {
+            override val status: StateFlow<LexiconStatus> = MutableStateFlow(
+                LexiconStatus(isLoaded = true, wordCount = 12_500, fileName = "lexicon.db")
+            )
+
+            override fun queryForHint(
+                spokenOrTopicText: String,
+                constraintKind: LetterConstraintKind?,
+                seedWords: List<String>,
+            ): LexiconQueryHint = LexiconQueryHint(
+                candidates = listOf("أبوظبي", "العين"),
+                matchedDefinitions = listOf("أبوظبي: عاصمة دولة الإمارات العربية المتحدة"),
+                lookupElapsedMs = 2L,
+            )
+
+            override fun deleteLexicon() = Unit
+        }
+
         val sessionUseCase = ManageSessionContextUseCase()
         val useCase = ProcessVoiceQuestionUseCase(
             preferencesRepository = fakePrefs,
             voiceAssistantGateway = fakeGateway,
             sessionContextUseCase = sessionUseCase,
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            arabicLexiconRepository = fakeLexicon,
         )
 
         // Direct audio path
@@ -381,10 +553,11 @@ class IstraqDomainTest {
         assertEquals("بحر حرب", audioRes.topic)
         assertEquals("بحر حرب: قائد / قذف", fakePrefs.currentSnapshot().history.first().heard)
 
-        // Spoken text STT path
+        // Spoken text STT path injects local lexicon candidates & definitions
         val textRes = useCase.processSpokenText("ما هي عاصمة الإمارات")
         assertFalse(textRes.isError)
         assertEquals("ابوظبي", textRes.answer)
+        assertEquals(listOf("أبوظبي", "العين"), lastConfig?.lexiconCandidates)
         assertEquals(listOf("دبي"), textRes.alternatives)
 
         // User confirms with "صح" (passing rejected alternatives)
@@ -455,8 +628,12 @@ class IstraqDomainTest {
             _state.value = _state.value.copy(showScreenshotInPill = enabled)
         }
 
-        override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
-            _state.value = _state.value.copy(screenCaptureMode = mode)
+        override fun setPillScale(scale: Float) {
+            _state.value = _state.value.copy(pillScale = scale)
+        }
+
+        override fun setPillAlpha(alpha: Float) {
+            _state.value = _state.value.copy(pillAlpha = alpha)
         }
 
         override fun setSelectedProvider(provider: AiProvider) {

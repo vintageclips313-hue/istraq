@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,44 +11,42 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppContainer
 import com.example.domain.model.AssistantOverlayState
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.VoiceInputMode
 import com.example.media.AndroidSpeechRecognizerHelper
 import com.example.media.AudioRecorderHelper
-import com.example.media.ScreenCaptureHelper
 import com.example.ui.OverlayController
 import com.example.ui.PillState
-import com.example.ui.ScreenCapturePermissionActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class FloatingAssistantService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private lateinit var audioRecorder: AudioRecorderHelper
     private lateinit var speechRecognizerHelper: AndroidSpeechRecognizerHelper
-    private lateinit var screenCaptureHelper: ScreenCaptureHelper
     private lateinit var overlayController: OverlayController
 
     private var vadMonitorJob: Job? = null
@@ -77,7 +76,6 @@ class FloatingAssistantService : Service() {
         AppContainer.ensureInitialized(this)
         audioRecorder = AudioRecorderHelper(this)
         speechRecognizerHelper = AndroidSpeechRecognizerHelper(this)
-        screenCaptureHelper = ScreenCaptureHelper(this)
 
         overlayController = OverlayController(
             context = this,
@@ -86,61 +84,54 @@ class FloatingAssistantService : Service() {
                 if (usingLiveSpeechRecognizer) speechRecognizerHelper.getCurrentAmplitude()
                 else audioRecorder.getMaxAmplitude()
             },
-            onPillClick = { handlePillClick() },
+            onPillClick = { safeUiAction("pill_click") { handlePillClick() } },
             onCopyClick = { text ->
-                copyToClipboard(text)
-                Toast.makeText(this, getString(R.string.status_copied), Toast.LENGTH_SHORT).show()
+                safeUiAction("copy_click") {
+                    copyToClipboard(text)
+                    Toast.makeText(this, getString(R.string.status_copied), Toast.LENGTH_SHORT).show()
+                }
             },
-            onApproveClick = { handleApproveClick() },
-            onRejectClick = { handleRejectClick() },
-            onAlternativeClick = { alt -> handleAlternativeClick(alt) },
-            onToggleHamzaClick = { handleToggleHamzaClick() },
-            onScreenshotClick = { handleScreenshotClick() },
+            onApproveClick = { safeUiAction("approve_click") { handleApproveClick() } },
+            onRejectClick = { safeUiAction("reject_click") { handleRejectClick() } },
+            onMisheardIgnoreClick = { safeUiAction("ignore_click") { handleMisheardIgnoreClick() } },
+            onAlternativeClick = { alt -> safeUiAction("alt_click") { handleAlternativeClick(alt) } },
+            onToggleHamzaClick = { safeUiAction("hamza_click") { handleToggleHamzaClick() } },
+            onScreenshotClick = { safeUiAction("screenshot_click") { handleScreenshotClick() } },
         )
 
         createNotificationChannel()
-        startForegroundCompat(includeMediaProjection = false)
+        if (!hasRequiredRuntimePermissions()) {
+            Toast.makeText(this, getString(R.string.permissions_missing_toast), Toast.LENGTH_LONG).show()
+            setRunningState(false)
+            stopSelf()
+            return
+        }
 
-        AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+        val foregroundStarted = startForegroundCompat()
+        if (!foregroundStarted) {
+            Toast.makeText(this, getString(R.string.permissions_missing_toast), Toast.LENGTH_LONG).show()
+            setRunningState(false)
+            stopSelf()
+            return
+        }
+
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
         overlayController.showPill()
 
         serviceScope.launch {
             AppContainer.preferencesRepository.state.collectLatest { snapshot ->
                 overlayController.setShowScreenshotButton(snapshot.showScreenshotInPill)
+                overlayController.setPillStyle(snapshot.pillScale, snapshot.pillAlpha)
             }
         }
         setRunningState(true)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-
-            ACTION_PROJECTION_GRANTED -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
-                @Suppress("DEPRECATION")
-                val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                } else {
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                }
-                if (resultCode != Int.MIN_VALUE && data != null) {
-                    startForegroundCompat(includeMediaProjection = true)
-                    if (screenCaptureHelper.attachProjection(resultCode, data)) {
-                        captureOneShotViaMediaProjectionAndSolve()
-                    } else {
-                        startForegroundCompat(includeMediaProjection = false)
-                        Toast.makeText(this, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-
-            ACTION_PROJECTION_DENIED -> {
-                Toast.makeText(this, getString(R.string.vision_permission_denied), Toast.LENGTH_SHORT).show()
-            }
+        if (intent?.action == ACTION_STOP || !hasRequiredRuntimePermissions()) {
+            setRunningState(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
         setRunningState(true)
         return START_STICKY
@@ -148,22 +139,43 @@ class FloatingAssistantService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundCompat(includeMediaProjection: Boolean) {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsTypes = if (includeMediaProjection) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+    private fun hasRequiredRuntimePermissions(): Boolean {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasOverlay = Settings.canDrawOverlays(this)
+        return hasMic && hasOverlay
+    }
+
+    private fun startForegroundCompat(): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return try {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                startForeground(NOTIFICATION_ID, notification)
             }
-            startForeground(NOTIFICATION_ID, notification, fgsTypes)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            true
+        } catch (t: Throwable) {
+            AppContainer.crashLogManager.recordNonFatal("FloatingService.startForeground", t)
+            false
         }
     }
 
     private fun handlePillClick() {
-        when (AppContainer.overlayState.value) {
+        when (AppContainer.overlayStateHolder.overlayState.value) {
             is AssistantOverlayState.Processing -> {
                 Toast.makeText(this, getString(R.string.status_sending), Toast.LENGTH_SHORT).show()
             }
@@ -193,6 +205,15 @@ class FloatingAssistantService : Service() {
     private fun startQuestionRecording() {
         vadMonitorJob?.cancel()
         pendingCorrectionContext = null
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            presentErrorCard("صلاحية الميكروفون غير متوفرة")
+            return
+        }
+
         val snapshot = AppContainer.preferencesRepository.currentSnapshot()
         val needsStt = snapshot.voiceInputMode == VoiceInputMode.STT_FIRST || !snapshot.selectedProvider.supportsDirectAudio
         val hasWhisper = snapshot.whisperCredentials() != null
@@ -207,18 +228,17 @@ class FloatingAssistantService : Service() {
                 vocabularyHint = vocabHint,
                 onFinalResult = { spokenText ->
                     usingLiveSpeechRecognizer = false
-                    solveFromSpokenText(spokenText)
+                    safeUiAction("stt_final") { solveFromSpokenText(spokenText) }
                 },
                 onError = { errMsg ->
                     usingLiveSpeechRecognizer = false
-                    Toast.makeText(this, errMsg, Toast.LENGTH_SHORT).show()
-                    AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+                    presentErrorCard(errMsg)
                     overlayController.setPillState(PillState.IDLE)
                 },
             )
             if (started) {
                 usingLiveSpeechRecognizer = true
-                AppContainer.updateOverlayState(AssistantOverlayState.Recording)
+                AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Recording)
                 overlayController.setPillState(PillState.RECORDING)
                 return
             }
@@ -227,18 +247,17 @@ class FloatingAssistantService : Service() {
         usingLiveSpeechRecognizer = false
         val started = audioRecorder.startRecording()
         if (started) {
-            AppContainer.updateOverlayState(AssistantOverlayState.Recording)
+            AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Recording)
             overlayController.setPillState(PillState.RECORDING)
             startVadSilenceMonitor(isCorrection = false)
         } else {
-            Toast.makeText(this, getString(R.string.mic_start_failed), Toast.LENGTH_SHORT).show()
-            AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+            presentErrorCard(getString(R.string.mic_start_failed))
             overlayController.setPillState(PillState.IDLE)
         }
     }
 
     private fun solveFromSpokenText(spokenText: String) {
-        AppContainer.updateOverlayState(AssistantOverlayState.Processing)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
         serviceScope.launch {
             try {
@@ -251,6 +270,11 @@ class FloatingAssistantService : Service() {
                     elapsedMs = result.elapsedMs,
                     isError = result.isError,
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppContainer.crashLogManager.recordNonFatal("solveFromSpokenText", t)
+                presentErrorCard(friendlyErrorMessage(t, "تعذر معالجة السؤال النصي"))
             } finally {
                 overlayController.setPillState(PillState.IDLE)
             }
@@ -263,17 +287,17 @@ class FloatingAssistantService : Service() {
         val audioFile = audioRecorder.stopAndGetFile()
         if (audioFile == null) {
             Toast.makeText(this, getString(R.string.audio_empty_error), Toast.LENGTH_SHORT).show()
-            AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+            AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
             overlayController.setPillState(PillState.IDLE)
             return
         }
 
-        AppContainer.updateOverlayState(AssistantOverlayState.Processing)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
 
         serviceScope.launch {
             try {
-                val audioBytes = audioFile.readBytes()
+                val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
                 val result = AppContainer.processVoiceQuestionUseCase(audioBytes)
                 presentResult(
                     answer = result.answer,
@@ -283,6 +307,11 @@ class FloatingAssistantService : Service() {
                     elapsedMs = result.elapsedMs,
                     isError = result.isError,
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppContainer.crashLogManager.recordNonFatal("stopQuestionRecordingAndSolve", t)
+                presentErrorCard(friendlyErrorMessage(t, "تعذر إرسال التسجيل الصوتي"))
             } finally {
                 audioRecorder.deleteFile(audioFile)
                 overlayController.setPillState(PillState.IDLE)
@@ -301,7 +330,22 @@ class FloatingAssistantService : Service() {
             )
         }
         overlayController.hideResult()
-        AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
+    }
+
+    private fun handleMisheardIgnoreClick() {
+        vadMonitorJob?.cancel()
+        vadMonitorJob = null
+        pendingCorrectionContext = null
+        if (usingLiveSpeechRecognizer) {
+            speechRecognizerHelper.cancel()
+            usingLiveSpeechRecognizer = false
+        }
+        audioRecorder.cancelAndDelete()
+        lastDisplayedQuestion = null
+        overlayController.hideResult()
+        overlayController.setPillState(PillState.IDLE)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
     }
 
     private fun handleAlternativeClick(chosenAlternative: String) {
@@ -346,20 +390,18 @@ class FloatingAssistantService : Service() {
                 onFinalResult = { spokenAnswer ->
                     usingLiveSpeechRecognizer = false
                     pendingCorrectionContext = null
-                    saveSpokenCorrectionText(ctx, spokenAnswer)
+                    safeUiAction("corr_stt_final") { saveSpokenCorrectionText(ctx, spokenAnswer) }
                 },
                 onError = { errMsg ->
                     usingLiveSpeechRecognizer = false
                     pendingCorrectionContext = null
-                    Toast.makeText(this, errMsg, Toast.LENGTH_SHORT).show()
-                    overlayController.hideResult()
-                    AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+                    presentErrorCard(errMsg)
                     overlayController.setPillState(PillState.IDLE)
                 },
             )
             if (started) {
                 usingLiveSpeechRecognizer = true
-                AppContainer.updateOverlayState(AssistantOverlayState.CorrectionRecording)
+                AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.CorrectionRecording)
                 overlayController.setPillState(PillState.CORRECTION_RECORDING)
                 overlayController.showCorrectionListeningState()
                 return
@@ -373,7 +415,7 @@ class FloatingAssistantService : Service() {
             Toast.makeText(this, getString(R.string.mic_start_failed), Toast.LENGTH_SHORT).show()
             return
         }
-        AppContainer.updateOverlayState(AssistantOverlayState.CorrectionRecording)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.CorrectionRecording)
         overlayController.setPillState(PillState.CORRECTION_RECORDING)
         overlayController.showCorrectionListeningState()
         startVadSilenceMonitor(isCorrection = true)
@@ -398,7 +440,7 @@ class FloatingAssistantService : Service() {
             copyToClipboard(clean)
             overlayController.showLearnedFlashAndClose(clean)
         }
-        AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
         overlayController.setPillState(PillState.IDLE)
     }
 
@@ -410,18 +452,18 @@ class FloatingAssistantService : Service() {
         val audioFile = audioRecorder.stopAndGetFile()
         if (audioFile == null || ctx == null) {
             Toast.makeText(this, getString(R.string.audio_empty_error), Toast.LENGTH_SHORT).show()
-            AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+            AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
             overlayController.setPillState(PillState.IDLE)
             overlayController.hideResult()
             return
         }
 
-        AppContainer.updateOverlayState(AssistantOverlayState.Processing)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
 
         serviceScope.launch {
             try {
-                val audioBytes = audioFile.readBytes()
+                val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
                 val correction = AppContainer.processVoiceQuestionUseCase.processCorrectionAudio(
                     audioBytes = audioBytes,
                     topic = ctx.topic,
@@ -430,13 +472,17 @@ class FloatingAssistantService : Service() {
                     existingRejected = ctx.existingRejected,
                 )
                 if (correction.isError) {
-                    Toast.makeText(this@FloatingAssistantService, correction.answer, Toast.LENGTH_SHORT).show()
-                    overlayController.hideResult()
+                    presentErrorCard(correction.answer)
                 } else {
                     copyToClipboard(correction.answer)
                     overlayController.showLearnedFlashAndClose(correction.answer)
+                    AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
                 }
-                AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppContainer.crashLogManager.recordNonFatal("stopCorrectionRecordingAndSave", t)
+                presentErrorCard(friendlyErrorMessage(t, "تعذر حفظ التصحيح الصوتي"))
             } finally {
                 audioRecorder.deleteFile(audioFile)
                 overlayController.setPillState(PillState.IDLE)
@@ -462,49 +508,46 @@ class FloatingAssistantService : Service() {
     }
 
     private fun handleScreenshotClick() {
-        if (AppContainer.overlayState.value is AssistantOverlayState.Processing) return
-        val captureMode = AppContainer.preferencesRepository.currentSnapshot().screenCaptureMode
-        if (captureMode == ScreenCaptureMode.AUTO_ACCESSIBILITY_FIRST && IstraqAccessibilityService.isConnected) {
-            captureSingleFrameViaAccessibilityAndSolve()
-        } else {
-            val permissionIntent = Intent(this, ScreenCapturePermissionActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
+        if (!IstraqAccessibilityService.isConnected) {
+            overlayController.showAccessibilityActivationAlert {
+                runCatching {
+                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
             }
-            startActivity(permissionIntent)
+            return
         }
+        captureSingleFrameViaAccessibilityAndSolve()
     }
 
     private fun captureSingleFrameViaAccessibilityAndSolve() {
-        AppContainer.updateOverlayState(AssistantOverlayState.Processing)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
         serviceScope.launch {
-            overlayController.setOverlayVisibleForScreenshot(false)
-            delay(160L)
-            val jpegBytes = IstraqAccessibilityService.captureSingleFrameJpeg()
-            overlayController.setOverlayVisibleForScreenshot(true)
-            solveCapturedJpeg(jpegBytes)
-        }
-    }
-
-    private fun captureOneShotViaMediaProjectionAndSolve() {
-        AppContainer.updateOverlayState(AssistantOverlayState.Processing)
-        overlayController.setPillState(PillState.SENDING)
-        serviceScope.launch {
-            overlayController.setOverlayVisibleForScreenshot(false)
-            delay(180L)
-            val jpegBytes = screenCaptureHelper.captureSingleJpeg()
-            // Immediately tear down MediaProjection and downgrade FGS so no persistent casting icon remains
-            screenCaptureHelper.release()
-            startForegroundCompat(includeMediaProjection = false)
-            overlayController.setOverlayVisibleForScreenshot(true)
-            solveCapturedJpeg(jpegBytes)
+            try {
+                overlayController.setOverlayVisibleForScreenshot(false)
+                delay(170L)
+                val jpegBytes = IstraqAccessibilityService.captureSingleFrameJpeg()
+                overlayController.setOverlayVisibleForScreenshot(true)
+                solveCapturedJpeg(jpegBytes)
+            } catch (ce: CancellationException) {
+                overlayController.setOverlayVisibleForScreenshot(true)
+                throw ce
+            } catch (t: Throwable) {
+                overlayController.setOverlayVisibleForScreenshot(true)
+                AppContainer.crashLogManager.recordNonFatal("captureSingleFrame", t)
+                presentErrorCard(friendlyErrorMessage(t, getString(R.string.vision_capture_failed)))
+                overlayController.setPillState(PillState.IDLE)
+            }
         }
     }
 
     private suspend fun solveCapturedJpeg(jpegBytes: ByteArray?) {
         if (jpegBytes == null || jpegBytes.isEmpty()) {
-            Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
-            AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+            presentErrorCard(getString(R.string.vision_capture_failed))
             overlayController.setPillState(PillState.IDLE)
             return
         }
@@ -519,6 +562,11 @@ class FloatingAssistantService : Service() {
                 elapsedMs = result.elapsedMs,
                 isError = result.isError,
             )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppContainer.crashLogManager.recordNonFatal("solveCapturedJpeg", t)
+            presentErrorCard(friendlyErrorMessage(t, "تعذر تحليل لقطة الشاشة"))
         } finally {
             overlayController.setPillState(PillState.IDLE)
         }
@@ -532,7 +580,7 @@ class FloatingAssistantService : Service() {
         elapsedMs: Long,
         isError: Boolean,
     ) {
-        if (!isError) {
+        if (!isError && answer.isNotBlank()) {
             copyToClipboard(answer)
         }
         lastDisplayedQuestion = LastDisplayedQuestion(
@@ -544,7 +592,7 @@ class FloatingAssistantService : Service() {
             isError = isError,
         )
         val removeHamza = AppContainer.preferencesRepository.currentSnapshot().removeHamza
-        AppContainer.updateOverlayState(
+        AppContainer.overlayStateHolder.updateOverlayState(
             AssistantOverlayState.Result(
                 answer = answer,
                 topic = topic,
@@ -565,6 +613,32 @@ class FloatingAssistantService : Service() {
         )
     }
 
+    private fun presentErrorCard(message: String) {
+        presentResult(
+            answer = message.ifBlank { "حدث خطأ غير متوقع" },
+            topic = "تنبيه",
+            heard = "",
+            alternatives = emptyList(),
+            elapsedMs = 0L,
+            isError = true,
+        )
+    }
+
+    private fun safeUiAction(actionTag: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            AppContainer.crashLogManager.recordNonFatal("FloatingService.$actionTag", t)
+            presentErrorCard(friendlyErrorMessage(t, "حدث خطأ داخلي وتمت حماية التطبيق من الإغلاق"))
+            overlayController.setPillState(PillState.IDLE)
+        }
+    }
+
+    private fun friendlyErrorMessage(t: Throwable, fallback: String): String {
+        val msg = t.localizedMessage?.trim().orEmpty()
+        return if (msg.isNotEmpty()) "$fallback: ${msg.take(120)}" else fallback
+    }
+
     private fun startVadSilenceMonitor(isCorrection: Boolean) {
         if (!AppContainer.preferencesRepository.currentSnapshot().autoStopOnSilence) return
         vadMonitorJob?.cancel()
@@ -580,7 +654,7 @@ class FloatingAssistantService : Service() {
                 } else {
                     AssistantOverlayState.Recording
                 }
-                if (AppContainer.overlayState.value != expectedState) break
+                if (AppContainer.overlayStateHolder.overlayState.value != expectedState) break
 
                 val now = SystemClock.elapsedRealtime()
                 if (now - startAt < VAD_INITIAL_GRACE_MS) continue
@@ -608,8 +682,10 @@ class FloatingAssistantService : Service() {
     }
 
     private fun copyToClipboard(text: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("istraq_answer", text))
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("istraq_answer", text))
+        }
     }
 
     private fun createNotificationChannel() {
@@ -649,8 +725,7 @@ class FloatingAssistantService : Service() {
     }
 
     private fun setRunningState(running: Boolean) {
-        isRunning = running
-        _isRunningFlow.value = running
+        AppContainer.overlayStateHolder.setFloatingServiceRunning(running)
         runCatching {
             TileService.requestListeningState(
                 this,
@@ -662,11 +737,10 @@ class FloatingAssistantService : Service() {
     override fun onDestroy() {
         vadMonitorJob?.cancel()
         setRunningState(false)
-        AppContainer.updateOverlayState(AssistantOverlayState.Idle)
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
         serviceScope.cancel()
         speechRecognizerHelper.cancel()
         audioRecorder.cancelAndDelete()
-        screenCaptureHelper.release()
         overlayController.destroy()
         super.onDestroy()
     }
@@ -675,22 +749,11 @@ class FloatingAssistantService : Service() {
         const val CHANNEL_ID = "istraq_floating_channel"
         const val NOTIFICATION_ID = 101
         const val ACTION_STOP = "com.example.action.STOP_FLOATING_ASSISTANT"
-        const val ACTION_PROJECTION_GRANTED = "com.example.action.PROJECTION_GRANTED"
-        const val ACTION_PROJECTION_DENIED = "com.example.action.PROJECTION_DENIED"
-        const val EXTRA_RESULT_CODE = "extra_result_code"
-        const val EXTRA_RESULT_DATA = "extra_result_data"
 
         private const val VAD_POLL_INTERVAL_MS = 100L
         private const val VAD_INITIAL_GRACE_MS = 500L
         private const val VAD_SPEECH_THRESHOLD = 1300
         private const val VAD_SILENCE_THRESHOLD = 850
         private const val VAD_SILENCE_DURATION_MS = 1500L
-
-        @Volatile
-        var isRunning: Boolean = false
-            private set
-
-        private val _isRunningFlow = MutableStateFlow(false)
-        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
     }
 }

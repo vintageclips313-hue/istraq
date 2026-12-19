@@ -4,8 +4,10 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
+import com.example.domain.model.LetterConstraintKind
+import com.example.domain.model.LexiconQueryHint
+import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
-import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
@@ -22,7 +24,8 @@ interface PreferencesRepository {
     fun setAutoStopOnSilence(enabled: Boolean)
     fun setVoiceInputMode(mode: VoiceInputMode)
     fun setShowScreenshotInPill(enabled: Boolean)
-    fun setScreenCaptureMode(mode: ScreenCaptureMode)
+    fun setPillScale(scale: Float)
+    fun setPillAlpha(alpha: Float)
 
     fun setSelectedProvider(provider: AiProvider)
     fun saveProviderConfig(
@@ -32,7 +35,6 @@ interface PreferencesRepository {
         customBaseUrl: String = "",
     )
 
-    // Kept for backwards convenience with single-provider callers
     fun saveApiSettings(apiKey: String, modelName: String) {
         val current = currentSnapshot()
         saveProviderConfig(
@@ -62,6 +64,18 @@ interface PreferencesRepository {
     fun clearLearnedExamples()
 }
 
+interface ArabicLexiconRepository {
+    val status: StateFlow<LexiconStatus>
+
+    fun queryForHint(
+        spokenOrTopicText: String,
+        constraintKind: LetterConstraintKind? = null,
+        seedWords: List<String> = emptyList(),
+    ): LexiconQueryHint
+
+    fun deleteLexicon()
+}
+
 data class AiRequestConfig(
     val provider: AiProvider = AiProvider.GEMINI,
     val apiKey: String = "",
@@ -75,6 +89,9 @@ data class AiRequestConfig(
     val vocabularyHint: String = "",
     val activeTopicRuleText: String = "",
     val activeTopicLetterRule: String = "",
+    val lexiconCandidates: List<String> = emptyList(),
+    val lexiconDefinitions: List<String> = emptyList(),
+    val lexiconCollocations: List<String> = emptyList(),
 )
 
 interface VoiceAssistantGateway {

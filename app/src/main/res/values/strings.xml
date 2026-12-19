@@ -19,17 +19,19 @@
     <string name="action_copy">نسخ</string>
     <string name="action_correct">صح</string>
     <string name="action_wrong">خطأ</string>
+    <string name="action_misheard_ignore">سوء سمع / تجاهل</string>
     <string name="action_screenshot">لقطة</string>
     <string name="action_no_hamza">بلا همزات</string>
     <string name="action_with_hamza">مع همزات</string>
     <string name="action_new_round">جولة جديدة</string>
     <string name="action_hide">إخفاء</string>
+    <string name="action_enable_accessibility">تفعيل إمكانية الوصول</string>
+    <string name="accessibility_required_message">لالتقاط لقطة شاشة فورية دون نافذة مشاركة الشاشة، يرجى تفعيل خدمة «استراق» في إمكانية الوصول.</string>
     <string name="permissions_missing_toast">يرجى منح صلاحية الميكروفون والظهور فوق التطبيقات أولاً</string>
     <string name="mic_start_failed">تعذر بدء تسجيل الميكروفون</string>
     <string name="audio_empty_error">لم يتم التقاط صوت واضح، حاول مجدداً</string>
     <string name="empty_response_error">لم يتم استلام إجابة</string>
-    <string name="vision_permission_denied">تم إلغاء إذن التقاط الشاشة</string>
     <string name="vision_capture_failed">تعذر التقاط صورة الشاشة</string>
     <string name="accessibility_service_label">استراق - لقطة الشاشة السريعة</string>
-    <string name="accessibility_service_description">يُستخدم لالتقاط لقطة شاشة فورية لمرة واحدة عند الضغط على أيقونة الكاميرا في الزر العائم دون فتح نوافذ تأكيد متكررة.</string>
+    <string name="accessibility_service_description">يُستخدم فقط لالتقاط لقطة شاشة فورية لمرة واحدة عند طلب المستخدم لحل السؤال، ولا يقرأ أو يجمع أي بيانات شخصية.</string>
 </resources>

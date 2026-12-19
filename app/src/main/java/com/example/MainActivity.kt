@@ -71,6 +71,26 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val lexiconPickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.importLexiconFromUri(uri) { result ->
+                            scope.launch {
+                                result.onSuccess { status ->
+                                    snackbarHostState.showSnackbar(
+                                        "تم تحميل المعجم (${status.wordCount} كلمة)"
+                                    )
+                                }.onFailure { err ->
+                                    snackbarHostState.showSnackbar(
+                                        err.localizedMessage ?: "تعذر استيراد ملف المعجم"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 val exportMemoryLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.CreateDocument("application/json")
                 ) { uri ->
@@ -218,13 +238,36 @@ class MainActivity : ComponentActivity() {
                         launchOverlaySettings(overlayLauncher)
                     },
                     onOpenAccessibilitySettings = {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    },
+                    onOpenAppInfoSettings = {
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        }
                     },
                     onImportFileClick = {
                         documentPickerLauncher.launch(
                             arrayOf("text/*", "application/json", "application/octet-stream")
                         )
                     },
+                    onImportLexiconClick = {
+                        lexiconPickerLauncher.launch(
+                            arrayOf(
+                                "application/octet-stream",
+                                "application/x-sqlite3",
+                                "application/vnd.sqlite3",
+                                "*/*",
+                            )
+                        )
+                    },
+                    onDeleteLexiconClick = { viewModel.deleteLexicon() },
                     onExportMemoryClick = {
                         exportMemoryLauncher.launch("istraq_memory.json")
                     },
@@ -237,7 +280,8 @@ class MainActivity : ComponentActivity() {
                     onDeleteLearnedExample = { id -> viewModel.deleteLearnedExample(id) },
                     onClearLearnedExamples = { viewModel.clearLearnedExamples() },
                     onClearHistory = { viewModel.clearHistoryAndResetContext() },
-                    onCopyHistoryItem = { answer -> viewModel.copyTextToClipboard(answer) },
+                    onCopyText = { text -> viewModel.copyTextToClipboard(text) },
+                    onClearCrashLog = { viewModel.clearCrashLog() },
                     onFetchModels = { provider, key, baseUrl ->
                         viewModel.fetchModels(provider, key, baseUrl)
                     },
@@ -245,7 +289,7 @@ class MainActivity : ComponentActivity() {
                         viewModel.testConnection(provider, key, model, baseUrl)
                     },
                     onClearConnectionTest = { viewModel.clearConnectionTest() },
-                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, showShot, captureMode, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
                         viewModel.saveAllSettings(
                             provider = provider,
                             apiKey = key,
@@ -253,7 +297,8 @@ class MainActivity : ComponentActivity() {
                             customBaseUrl = baseUrl,
                             voiceInputMode = voiceMode,
                             showScreenshotInPill = showShot,
-                            screenCaptureMode = captureMode,
+                            pillScale = pillScale,
+                            pillAlpha = pillAlpha,
                             removeHamza = removeHamza,
                             useGoogleSearch = useSearch,
                             thinkingMode = thinkingMode,

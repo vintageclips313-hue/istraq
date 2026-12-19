@@ -7,10 +7,8 @@ import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
+import com.example.data.AppContainer
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,12 +21,12 @@ class IstraqAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
-        _isConnectedFlow.value = true
+        AppContainer.overlayStateHolder.setAccessibilityConnected(true)
         Log.i(TAG, "IstraqAccessibilityService connected for single-frame capture")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Not inspecting UI events; used purely for single-frame takeScreenshot on user tap
+        // Not inspecting UI events; used strictly for one-shot takeScreenshot on user tap
     }
 
     override fun onInterrupt() = Unit
@@ -36,41 +34,49 @@ class IstraqAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         if (instanceRef?.get() === this) {
             instanceRef = null
-            _isConnectedFlow.value = false
+            AppContainer.overlayStateHolder.setAccessibilityConnected(false)
         }
         super.onDestroy()
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
     private suspend fun takeSingleScreenshotInternal(maxWidth: Int): ByteArray? = withContext(Dispatchers.IO) {
-        val rawBitmap = withTimeoutOrNull(2800L) {
+        val rawBitmap = withTimeoutOrNull(3000L) {
             suspendCancellableCoroutine<Bitmap?> { cont ->
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            val bitmap = try {
-                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                wrapped?.copy(Bitmap.Config.ARGB_8888, false).also {
-                                    wrapped?.recycle()
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                var wrapped: Bitmap? = null
+                                val converted: Bitmap? = try {
+                                    val hwBuffer = screenshot.hardwareBuffer
+                                    try {
+                                        wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                        // Convert HardwareBitmap immediately to software ARGB_8888 before crop/compress
+                                        wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                    } finally {
+                                        runCatching { wrapped?.recycle() }
+                                        runCatching { hwBuffer.close() }
+                                    }
+                                } catch (t: Throwable) {
+                                    Log.e(TAG, "Failed converting HardwareBuffer to ARGB_8888", t)
+                                    null
                                 }
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed converting HardwareBuffer", e)
-                                null
-                            } finally {
-                                runCatching { hwBuffer.close() }
+                                if (cont.isActive) cont.resume(converted) else runCatching { converted?.recycle() }
                             }
-                            if (cont.isActive) cont.resume(bitmap) else bitmap?.recycle()
-                        }
 
-                        override fun onFailure(errorCode: Int) {
-                            Log.w(TAG, "Accessibility takeScreenshot failed with code $errorCode")
-                            if (cont.isActive) cont.resume(null)
+                            override fun onFailure(errorCode: Int) {
+                                Log.w(TAG, "Accessibility takeScreenshot failed with code $errorCode")
+                                if (cont.isActive) cont.resume(null)
+                            }
                         }
-                    }
-                )
+                    )
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Accessibility takeScreenshot invocation threw", t)
+                    if (cont.isActive) cont.resume(null)
+                }
             }
         } ?: return@withContext null
 
@@ -79,17 +85,17 @@ class IstraqAccessibilityService : AccessibilityService() {
                 val ratio = maxWidth.toFloat() / rawBitmap.width.toFloat()
                 val targetHeight = (rawBitmap.height * ratio).toInt().coerceAtLeast(1)
                 Bitmap.createScaledBitmap(rawBitmap, maxWidth, targetHeight, true).also {
-                    if (it !== rawBitmap) rawBitmap.recycle()
+                    if (it !== rawBitmap) runCatching { rawBitmap.recycle() }
                 }
             } else {
                 rawBitmap
             }
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
-            scaled.recycle()
+            runCatching { scaled.recycle() }
             out.toByteArray()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed compressing accessibility screenshot", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed compressing accessibility screenshot", t)
             runCatching { rawBitmap.recycle() }
             null
         }
@@ -100,9 +106,6 @@ class IstraqAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var instanceRef: WeakReference<IstraqAccessibilityService>? = null
-
-        private val _isConnectedFlow = MutableStateFlow(false)
-        val isConnectedFlow: StateFlow<Boolean> = _isConnectedFlow.asStateFlow()
 
         val isConnected: Boolean
             get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && instanceRef?.get() != null
