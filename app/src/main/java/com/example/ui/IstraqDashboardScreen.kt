@@ -27,11 +27,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ImageSearch
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -77,6 +76,7 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
+import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
@@ -121,10 +121,11 @@ fun IstraqDashboardScreen(
     onSkipOnboarding: () -> Unit,
     onOpenAiStudioKeyPage: () -> Unit,
     onReadClipboard: () -> String,
-    onSaveOnboardingApiKey: (String) -> Unit,
+    onSaveOnboardingProviderConfig: (ProviderTier, AiProvider, String, String) -> Unit,
     onFinishOnboarding: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onSaveAllSettings: (
+        providerTier: ProviderTier,
         provider: AiProvider,
         apiKey: String,
         modelName: String,
@@ -135,6 +136,7 @@ fun IstraqDashboardScreen(
         pillScale: Float,
         pillAlpha: Float,
         removeHamza: Boolean,
+        riddlesModeEnabled: Boolean,
         useGoogleSearch: Boolean,
         useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
@@ -153,7 +155,7 @@ fun IstraqDashboardScreen(
             onSkipAll = onSkipOnboarding,
             onOpenApiKeyPage = onOpenAiStudioKeyPage,
             onReadClipboard = onReadClipboard,
-            onSaveGeminiApiKey = onSaveOnboardingApiKey,
+            onSaveProviderConfig = onSaveOnboardingProviderConfig,
             onFinish = onFinishOnboarding,
         )
         return
@@ -203,11 +205,14 @@ fun IstraqDashboardScreen(
                     snackbarHostState.showSnackbar("تم مسح سجل الأعطال")
                 }
             },
+            onOpenAiStudioKeyPage = onOpenAiStudioKeyPage,
+            onReadClipboard = onReadClipboard,
             onFetchModels = onFetchModels,
             onTestConnection = onTestConnection,
             onProviderChanged = onClearConnectionTest,
-            onSave = { provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
+            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
                 onSaveAllSettings(
+                    providerTier,
                     provider,
                     key,
                     model,
@@ -218,6 +223,7 @@ fun IstraqDashboardScreen(
                     pillScale,
                     pillAlpha,
                     removeHamza,
+                    riddlesModeEnabled,
                     useSearch,
                     useLocalOcr,
                     thinkingMode,
@@ -251,11 +257,9 @@ fun IstraqDashboardScreen(
                             .padding(horizontal = 21.dp, vertical = 13.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
-                        // 1 & 2: Top bar + Brand logo & tagline
+                        // 1 & 2: Top bar (single settings gear) + Brand logo & tagline
                         HeroHeader(
                             isServiceRunning = uiState.isServiceRunning,
-                            learnedCount = uiState.learnedExamples.size,
-                            onOpenKnowledge = { showKnowledgeSheet = true },
                             onOpenSettings = { showSettingsScreen = true },
                         )
 
@@ -367,8 +371,6 @@ fun IstraqDashboardScreen(
 @Composable
 private fun HeroHeader(
     isServiceRunning: Boolean,
-    learnedCount: Int,
-    onOpenKnowledge: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Column(
@@ -401,27 +403,15 @@ private fun HeroHeader(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(
-                    onClick = onOpenKnowledge,
-                    modifier = Modifier.testTag("knowledge_sheet_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoStories,
-                        contentDescription = "ذاكرة التعلّم ($learnedCount)",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("api_settings_header"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Tune,
-                        contentDescription = "الإعدادات",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("api_settings_header"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "الإعدادات",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
         }
 

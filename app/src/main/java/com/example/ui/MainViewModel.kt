@@ -23,6 +23,7 @@ import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
@@ -64,6 +65,8 @@ data class MainUiState(
     val isServiceRunning: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
     val removeHamza: Boolean = false,
+    val riddlesModeEnabled: Boolean = false,
+    val providerTier: ProviderTier = ProviderTier.FREE,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
@@ -189,6 +192,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isServiceRunning = runtime.isRunning,
             isAccessibilityEnabled = runtime.isAccessibility,
             removeHamza = snapshot.removeHamza,
+            riddlesModeEnabled = snapshot.riddlesModeEnabled,
+            providerTier = snapshot.providerTier,
             selectedProvider = snapshot.selectedProvider,
             providerApiKeys = snapshot.providerApiKeys,
             providerModels = snapshot.providerModels,
@@ -248,6 +253,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isServiceRunning = overlayStateHolder.isFloatingRunning,
             isAccessibilityEnabled = overlayStateHolder.isAccessibilityConnected.value || IstraqAccessibilityService.isConnected,
             removeHamza = snap.removeHamza,
+            riddlesModeEnabled = snap.riddlesModeEnabled,
+            providerTier = snap.providerTier,
             selectedProvider = snap.selectedProvider,
             providerApiKeys = snap.providerApiKeys,
             providerModels = snap.providerModels,
@@ -299,15 +306,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _showOnboardingReplay.value = true
     }
 
-    fun saveOnboardingGeminiKey(apiKey: String) {
+    fun saveOnboardingProviderConfig(
+        tier: ProviderTier,
+        provider: AiProvider,
+        apiKey: String,
+        customBaseUrl: String,
+    ) {
         val snap = prefsRepo.currentSnapshot()
-        val model = snap.providerModels[AiProvider.GEMINI]?.ifBlank { AiProvider.GEMINI.defaultModel }
-            ?: AiProvider.GEMINI.defaultModel
+        val model = snap.providerModels[provider]?.ifBlank { provider.defaultModel }
+            ?: provider.defaultModel
+        prefsRepo.setProviderTier(tier)
         prefsRepo.saveProviderConfig(
-            provider = AiProvider.GEMINI,
+            provider = provider,
             apiKey = apiKey.trim(),
             modelName = model,
-            customBaseUrl = snap.customBaseUrl,
+            customBaseUrl = if (provider == AiProvider.CUSTOM) customBaseUrl.trim() else snap.customBaseUrl,
         )
     }
 
@@ -568,6 +581,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAllSettings(
+        providerTier: ProviderTier,
         provider: AiProvider,
         apiKey: String,
         modelName: String,
@@ -578,12 +592,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pillScale: Float,
         pillAlpha: Float,
         removeHamza: Boolean,
+        riddlesModeEnabled: Boolean,
         useGoogleSearch: Boolean,
         useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
     ) {
+        prefsRepo.setProviderTier(providerTier)
         prefsRepo.saveProviderConfig(
             provider = provider,
             apiKey = apiKey,
@@ -596,6 +612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.setPillScale(pillScale)
         prefsRepo.setPillAlpha(pillAlpha)
         prefsRepo.setRemoveHamza(removeHamza)
+        prefsRepo.setRiddlesModeEnabled(riddlesModeEnabled)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
         prefsRepo.setUseLocalOcrForImages(useLocalOcrForImages)
         prefsRepo.setThinkingMode(thinkingMode)

@@ -8,6 +8,7 @@ import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
@@ -20,6 +21,8 @@ interface PreferencesRepository {
 
     fun setOnboardingCompleted(completed: Boolean)
     fun setRemoveHamza(removeHamza: Boolean)
+    fun setRiddlesModeEnabled(enabled: Boolean)
+    fun setProviderTier(tier: ProviderTier)
     fun setManualTopic(topic: String)
     fun setUseGoogleSearch(enabled: Boolean)
     fun setThinkingMode(mode: ThinkingMode)

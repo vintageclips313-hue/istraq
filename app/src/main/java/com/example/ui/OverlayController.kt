@@ -13,6 +13,7 @@ import android.os.Looper
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -50,6 +51,7 @@ class OverlayController(
     private val onAlternativeClick: (String) -> Unit,
     private val onToggleHamzaClick: () -> Unit,
     private val onScreenshotClick: () -> Unit,
+    private val onDismissRequested: () -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -59,7 +61,7 @@ class OverlayController(
     private val camelBold: Typeface =
         ResourcesCompat.getFont(context, R.font.camel_bold) ?: Typeface.DEFAULT_BOLD
     private val secondaryTypeface: Typeface =
-        ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
+        ResourcesCompat.getFont(context, R.font.zain) ?: Typeface.DEFAULT
 
     private var pillView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
@@ -74,6 +76,10 @@ class OverlayController(
     private val waveBars = mutableListOf<View>()
     private var pulseAnimator: ObjectAnimator? = null
     private var snapAnimator: ValueAnimator? = null
+    private var dismissTargetView: FrameLayout? = null
+    private var dismissTargetBg: GradientDrawable? = null
+    private var dismissTargetIcon: TextView? = null
+    private var isOverDismissTarget: Boolean = false
 
     private var showScreenshotButton: Boolean = true
     private var targetPillScale: Float = 1.0f
@@ -344,6 +350,7 @@ class OverlayController(
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    isOverDismissTarget = false
                     true
                 }
 
@@ -352,6 +359,7 @@ class OverlayController(
                     val dy = (event.rawY - initialTouchY).roundToInt()
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         isDragging = true
+                        showDismissTarget()
                     }
                     if (isDragging) {
                         val maxX = (screenWidth - pillRoot.width).coerceAtLeast(0)
@@ -359,23 +367,157 @@ class OverlayController(
                         params.x = (initialX + dx).coerceIn(0, maxX)
                         params.y = (initialY + dy).coerceIn(dp(24), maxY)
                         safeUpdateViewLayout(pillRoot, params)
+
+                        val inZone = isInsideDismissZone(
+                            pointerX = event.rawX,
+                            pointerY = event.rawY,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                        )
+                        if (inZone != isOverDismissTarget) {
+                            isOverDismissTarget = inZone
+                            updateDismissTargetStyle(active = inZone)
+                            if (inZone) {
+                                pillRoot.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            }
+                        }
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
+                    val shouldDismiss = isDragging && isOverDismissTarget && event.actionMasked == MotionEvent.ACTION_UP
+                    hideDismissTarget()
+                    isOverDismissTarget = false
+                    if (shouldDismiss) {
+                        pillRoot.visibility = View.GONE
+                        hideResultInternal()
+                        runCatching { onDismissRequested() }
+                            .onFailure { Log.e(TAG, "onDismissRequested failed", it) }
+                    } else if (isDragging) {
                         snapToEdge(pillRoot, params)
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        onTap()
+                        scheduleDim()
+                    } else {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            onTap()
+                        }
+                        scheduleDim()
                     }
-                    scheduleDim()
                     true
                 }
 
                 else -> false
             }
         }
+    }
+
+    private fun isInsideDismissZone(
+        pointerX: Float,
+        pointerY: Float,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): Boolean {
+        val centerX = screenWidth / 2f
+        val centerY = screenHeight - dp(80).toFloat()
+        val dx = pointerX - centerX
+        val dy = pointerY - centerY
+        val hitRadius = dp(72).toFloat()
+        return (dx * dx + dy * dy) <= (hitRadius * hitRadius)
+    }
+
+    private fun showDismissTarget() {
+        val existing = dismissTargetView
+        if (existing != null) {
+            if (!existing.isAttachedToWindow) {
+                val params = WindowManager.LayoutParams(
+                    dp(64),
+                    dp(64),
+                    overlayWindowType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    y = dp(48)
+                }
+                safeAddView(existing, params)
+            }
+            updateDismissTargetStyle(active = false)
+            existing.visibility = View.VISIBLE
+            existing.alpha = 0f
+            existing.scaleX = 0.8f
+            existing.scaleY = 0.8f
+            existing.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140L).start()
+            return
+        }
+
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xE609090B.toInt())
+            setStroke(dp(1.5f), 0xCCD4AF37.toInt())
+        }
+        dismissTargetBg = bg
+
+        val label = TextView(context).apply {
+            text = "✕"
+            textSize = 22f
+            typeface = camelBold
+            setTextColor(0xFFD4AF37.toInt())
+            gravity = Gravity.CENTER
+            contentDescription = "إغلاق استراق"
+        }
+        dismissTargetIcon = label
+
+        val container = FrameLayout(context).apply {
+            background = bg
+            elevation = dp(12).toFloat()
+            addView(
+                label,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            alpha = 0f
+            scaleX = 0.8f
+            scaleY = 0.8f
+        }
+        val params = WindowManager.LayoutParams(
+            dp(64),
+            dp(64),
+            overlayWindowType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+        dismissTargetView = container
+        safeAddView(container, params)
+        container.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140L).start()
+    }
+
+    private fun updateDismissTargetStyle(active: Boolean) {
+        dismissTargetBg?.apply {
+            if (active) {
+                setColor(0xEB7F1D1D.toInt())
+                setStroke(dp(2f), 0xFFEF4444.toInt())
+            } else {
+                setColor(0xE609090B.toInt())
+                setStroke(dp(1.5f), 0xCCD4AF37.toInt())
+            }
+        }
+        dismissTargetIcon?.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFD4AF37.toInt())
+        dismissTargetView?.animate()
+            ?.scaleX(if (active) 1.22f else 1f)
+            ?.scaleY(if (active) 1.22f else 1f)
+            ?.setDuration(110L)
+            ?.start()
+    }
+
+    private fun hideDismissTarget() {
+        val view = dismissTargetView ?: return
+        view.animate().cancel()
+        view.visibility = View.GONE
     }
 
     private fun snapToEdge(view: View, params: WindowManager.LayoutParams) {
@@ -1176,8 +1318,12 @@ class OverlayController(
         snapAnimator = null
         safeRemoveView(pillView)
         safeRemoveView(resultCardView)
+        safeRemoveView(dismissTargetView)
         pillView = null
         resultCardView = null
+        dismissTargetView = null
+        dismissTargetBg = null
+        dismissTargetIcon = null
     }
 
     private fun safeAddView(view: View, params: WindowManager.LayoutParams) {

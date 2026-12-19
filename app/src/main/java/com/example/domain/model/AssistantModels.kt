@@ -15,6 +15,21 @@ object ElapsedTimeFormatter {
     }
 }
 
+enum class ProviderTier(
+    val prefValue: String,
+    val labelAr: String,
+) {
+    FREE("FREE", "مجاني"),
+    PAID("PAID", "مدفوع");
+
+    companion object {
+        fun fromPref(value: String?): ProviderTier {
+            val clean = value?.trim().orEmpty()
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: FREE
+        }
+    }
+}
+
 enum class AiProvider(
     val prefValue: String,
     val displayNameAr: String,
@@ -25,6 +40,7 @@ enum class AiProvider(
     val supportsVision: Boolean,
     val supportsWebSearch: Boolean,
     val supportsModelsFetch: Boolean,
+    val isFreeTier: Boolean,
 ) {
     GEMINI(
         prefValue = "GEMINI",
@@ -40,6 +56,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = true,
         supportsModelsFetch = true,
+        isFreeTier = true,
     ),
     OPENAI(
         prefValue = "OPENAI",
@@ -57,6 +74,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = false,
         supportsModelsFetch = true,
+        isFreeTier = false,
     ),
     OPENROUTER(
         prefValue = "OPENROUTER",
@@ -73,6 +91,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = false,
         supportsModelsFetch = true,
+        isFreeTier = true,
     ),
     GROQ(
         prefValue = "GROQ",
@@ -89,6 +108,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = false,
         supportsModelsFetch = true,
+        isFreeTier = true,
     ),
     ANTHROPIC(
         prefValue = "ANTHROPIC",
@@ -104,6 +124,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = false,
         supportsModelsFetch = false,
+        isFreeTier = false,
     ),
     CUSTOM(
         prefValue = "CUSTOM",
@@ -115,6 +136,7 @@ enum class AiProvider(
         supportsVision = true,
         supportsWebSearch = false,
         supportsModelsFetch = true,
+        isFreeTier = false,
     );
 
     companion object {
@@ -266,6 +288,8 @@ data class TopicStyle(
 data class PreferencesSnapshot(
     val isOnboardingCompleted: Boolean = false,
     val removeHamza: Boolean = false,
+    val riddlesModeEnabled: Boolean = false,
+    val providerTier: ProviderTier = ProviderTier.FREE,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),

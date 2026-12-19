@@ -14,6 +14,7 @@ import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
@@ -183,6 +184,16 @@ class PreferencesRepositoryImpl(
 
     override fun setRemoveHamza(removeHamza: Boolean) {
         prefs.edit().putBoolean(KEY_REMOVE_HAMZA, removeHamza).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun setRiddlesModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_RIDDLES_MODE_ENABLED, enabled).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun setProviderTier(tier: ProviderTier) {
+        prefs.edit().putString(KEY_PROVIDER_TIER, tier.prefValue).apply()
         _state.value = buildSnapshotFromCache()
     }
 
@@ -498,6 +509,8 @@ class PreferencesRepositoryImpl(
         return PreferencesSnapshot(
             isOnboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false),
             removeHamza = prefs.getBoolean(KEY_REMOVE_HAMZA, false),
+            riddlesModeEnabled = prefs.getBoolean(KEY_RIDDLES_MODE_ENABLED, false),
+            providerTier = ProviderTier.fromPref(prefs.getString(KEY_PROVIDER_TIER, null)),
             selectedProvider = selectedProvider,
             providerApiKeys = apiKeys,
             providerModels = models,
@@ -597,6 +610,8 @@ class PreferencesRepositoryImpl(
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_ROOM_MIGRATED_V1 = "room_migrated_v1"
         private const val KEY_REMOVE_HAMZA = "remove_hamza"
+        private const val KEY_RIDDLES_MODE_ENABLED = "riddles_mode_enabled"
+        private const val KEY_PROVIDER_TIER = "provider_tier"
         private const val KEY_LEGACY_API_KEY = "api_key"
         private const val KEY_LEGACY_MODEL_NAME = "model_name"
         private const val KEY_SELECTED_PROVIDER = "selected_provider"

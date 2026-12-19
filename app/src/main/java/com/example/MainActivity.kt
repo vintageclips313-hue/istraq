@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -29,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.ui.IstraqDashboardScreen
 import com.example.ui.MainViewModel
+import com.example.ui.SplashScreen
 import com.example.ui.theme.IstraqTheme
 import kotlinx.coroutines.launch
 
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 var pendingAutoStart by remember { mutableStateOf(false) }
+                var showSplash by rememberSaveable { mutableStateOf(true) }
 
                 val pickVisualMediaLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.PickVisualMedia()
@@ -251,125 +254,133 @@ class MainActivity : ComponentActivity() {
                     viewModel.startFloatingService()
                 }
 
-                IstraqDashboardScreen(
-                    uiState = uiState,
-                    fetchedModels = fetchedModels,
-                    isFetchingModels = isFetchingModels,
-                    connectionTestState = connectionTestState,
-                    sessionContextUseCase = viewModel.sessionContextUseCase,
-                    snackbarHostState = snackbarHostState,
-                    onStartFloatingClick = { startFloatingFlow() },
-                    onStopFloatingClick = { viewModel.stopFloatingService() },
-                    onAnalyzeImageClick = {
-                        pickVisualMediaLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
-                    onRequestMicPermission = {
-                        pendingAutoStart = false
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onRequestOverlayPermission = {
-                        pendingAutoStart = false
-                        launchOverlaySettings(overlayLauncher)
-                    },
-                    onOpenAccessibilitySettings = {
-                        runCatching {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    },
-                    onOpenAppInfoSettings = {
-                        runCatching {
-                            startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:$packageName")
+                if (showSplash) {
+                    SplashScreen(onFinished = { showSplash = false })
+                } else {
+                    IstraqDashboardScreen(
+                        uiState = uiState,
+                        fetchedModels = fetchedModels,
+                        isFetchingModels = isFetchingModels,
+                        connectionTestState = connectionTestState,
+                        sessionContextUseCase = viewModel.sessionContextUseCase,
+                        snackbarHostState = snackbarHostState,
+                        onStartFloatingClick = { startFloatingFlow() },
+                        onStopFloatingClick = { viewModel.stopFloatingService() },
+                        onAnalyzeImageClick = {
+                            pickVisualMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
+                        onRequestMicPermission = {
+                            pendingAutoStart = false
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onRequestOverlayPermission = {
+                            pendingAutoStart = false
+                            launchOverlaySettings(overlayLauncher)
+                        },
+                        onOpenAccessibilitySettings = {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        },
+                        onOpenAppInfoSettings = {
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                            }
+                        },
+                        onImportFileClick = {
+                            documentPickerLauncher.launch(
+                                arrayOf("text/*", "application/json", "application/octet-stream")
+                            )
+                        },
+                        onImportLexiconClick = {
+                            lexiconPickerLauncher.launch(
+                                arrayOf(
+                                    "application/octet-stream",
+                                    "application/x-sqlite3",
+                                    "application/vnd.sqlite3",
+                                    "*/*",
                                 )
                             )
-                        }
-                    },
-                    onImportFileClick = {
-                        documentPickerLauncher.launch(
-                            arrayOf("text/*", "application/json", "application/octet-stream")
-                        )
-                    },
-                    onImportLexiconClick = {
-                        lexiconPickerLauncher.launch(
-                            arrayOf(
-                                "application/octet-stream",
-                                "application/x-sqlite3",
-                                "application/vnd.sqlite3",
-                                "*/*",
-                            )
-                        )
-                    },
-                    onDeleteLexiconClick = { viewModel.deleteLexicon() },
-                    onImportTessDataClick = {
-                        tessTrainedDataPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                    },
-                    onExportMemoryClick = {
-                        exportMemoryLauncher.launch("istraq_memory.json")
-                    },
-                    onImportMemoryClick = {
-                        importMemoryLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
-                    },
-                    onSelectMode = { mode -> viewModel.selectMode(mode) },
-                    onClearLearnedTopics = { viewModel.clearLearnedTopics() },
-                    onUpdateLearnedExample = { example -> viewModel.updateLearnedExample(example) },
-                    onDeleteLearnedExample = { id -> viewModel.deleteLearnedExample(id) },
-                    onClearLearnedExamples = { viewModel.clearLearnedExamples() },
-                    onClearHistory = { viewModel.clearHistoryAndResetContext() },
-                    onCopyText = { text -> viewModel.copyTextToClipboard(text) },
-                    onClearCrashLog = { viewModel.clearCrashLog() },
-                    onFetchModels = { provider, key, baseUrl ->
-                        viewModel.fetchModels(provider, key, baseUrl)
-                    },
-                    onTestConnection = { provider, key, model, baseUrl ->
-                        viewModel.testConnection(provider, key, model, baseUrl)
-                    },
-                    onClearConnectionTest = { viewModel.clearConnectionTest() },
-                    onSkipOnboarding = { viewModel.completeOnboarding() },
-                    onOpenAiStudioKeyPage = {
-                        runCatching {
-                            startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://aistudio.google.com/app/apikey"),
+                        },
+                        onDeleteLexiconClick = { viewModel.deleteLexicon() },
+                        onImportTessDataClick = {
+                            tessTrainedDataPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        },
+                        onExportMemoryClick = {
+                            exportMemoryLauncher.launch("istraq_memory.json")
+                        },
+                        onImportMemoryClick = {
+                            importMemoryLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                        },
+                        onSelectMode = { mode -> viewModel.selectMode(mode) },
+                        onClearLearnedTopics = { viewModel.clearLearnedTopics() },
+                        onUpdateLearnedExample = { example -> viewModel.updateLearnedExample(example) },
+                        onDeleteLearnedExample = { id -> viewModel.deleteLearnedExample(id) },
+                        onClearLearnedExamples = { viewModel.clearLearnedExamples() },
+                        onClearHistory = { viewModel.clearHistoryAndResetContext() },
+                        onCopyText = { text -> viewModel.copyTextToClipboard(text) },
+                        onClearCrashLog = { viewModel.clearCrashLog() },
+                        onFetchModels = { provider, key, baseUrl ->
+                            viewModel.fetchModels(provider, key, baseUrl)
+                        },
+                        onTestConnection = { provider, key, model, baseUrl ->
+                            viewModel.testConnection(provider, key, model, baseUrl)
+                        },
+                        onClearConnectionTest = { viewModel.clearConnectionTest() },
+                        onSkipOnboarding = { viewModel.completeOnboarding() },
+                        onOpenAiStudioKeyPage = {
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://aistudio.google.com/app/apikey"),
+                                    )
                                 )
+                            }.onFailure {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "تعذر فتح المتصفح، افتح aistudio.google.com/app/apikey يدوياً",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        onReadClipboard = { viewModel.readClipboardText() },
+                        onSaveOnboardingProviderConfig = { tier, provider, key, baseUrl ->
+                            viewModel.saveOnboardingProviderConfig(tier, provider, key, baseUrl)
+                        },
+                        onFinishOnboarding = { viewModel.completeOnboarding() },
+                        onReplayOnboarding = { viewModel.openOnboardingReplay() },
+                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
+                            viewModel.saveAllSettings(
+                                providerTier = providerTier,
+                                provider = provider,
+                                apiKey = key,
+                                modelName = model,
+                                customBaseUrl = baseUrl,
+                                voiceInputMode = voiceMode,
+                                screenCaptureMode = captureMode,
+                                showScreenshotInPill = showShot,
+                                pillScale = pillScale,
+                                pillAlpha = pillAlpha,
+                                removeHamza = removeHamza,
+                                riddlesModeEnabled = riddlesModeEnabled,
+                                useGoogleSearch = useSearch,
+                                useLocalOcrForImages = useLocalOcr,
+                                thinkingMode = thinkingMode,
+                                autoStopOnSilence = autoStop,
+                                manualTopic = manualTopic,
                             )
-                        }.onFailure {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "تعذر فتح المتصفح، افتح aistudio.google.com/app/apikey يدوياً",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                    onReadClipboard = { viewModel.readClipboardText() },
-                    onSaveOnboardingApiKey = { key -> viewModel.saveOnboardingGeminiKey(key) },
-                    onFinishOnboarding = { viewModel.completeOnboarding() },
-                    onReplayOnboarding = { viewModel.openOnboardingReplay() },
-                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
-                        viewModel.saveAllSettings(
-                            provider = provider,
-                            apiKey = key,
-                            modelName = model,
-                            customBaseUrl = baseUrl,
-                            voiceInputMode = voiceMode,
-                            screenCaptureMode = captureMode,
-                            showScreenshotInPill = showShot,
-                            pillScale = pillScale,
-                            pillAlpha = pillAlpha,
-                            removeHamza = removeHamza,
-                            useGoogleSearch = useSearch,
-                            useLocalOcrForImages = useLocalOcr,
-                            thinkingMode = thinkingMode,
-                            autoStopOnSilence = autoStop,
-                            manualTopic = manualTopic,
-                        )
-                    },
-                )
+                        },
+                    )
+                }
             }
         }
     }

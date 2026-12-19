@@ -118,11 +118,11 @@ class ArabicOcrEngine(
     private fun ensureTrainedDataOnDisk(): Boolean {
         if (hasValidTrainedDataFile()) return true
         return runCatching {
-            if (!hasBundledAssetFile()) return false
+            val assetPath = resolveBundledAssetPath() ?: return false
             if (!tessDataDir.exists()) tessDataDir.mkdirs()
             val tempFile = File(tessDataDir, "$ARA_TRAINED_DATA_FILE.tmp")
             if (tempFile.exists()) tempFile.delete()
-            appContext.assets.open("$TESSDATA_DIR/$ARA_TRAINED_DATA_FILE").use { input ->
+            appContext.assets.open(assetPath).use { input ->
                 FileOutputStream(tempFile).use { output ->
                     input.copyTo(output, bufferSize = 32_768)
                 }
@@ -145,10 +145,19 @@ class ArabicOcrEngine(
     }
 
     private fun hasBundledAssetFile(): Boolean {
-        return runCatching {
-            val list = appContext.assets.list(TESSDATA_DIR)
-            list != null && ARA_TRAINED_DATA_FILE in list
-        }.getOrDefault(false)
+        return resolveBundledAssetPath() != null
+    }
+
+    private fun resolveBundledAssetPath(): String? {
+        val candidateDirs = listOf(LEXICON_ASSET_DIR, TESSDATA_DIR)
+        for (dir in candidateDirs) {
+            val found = runCatching {
+                val list = appContext.assets.list(dir)
+                list != null && ARA_TRAINED_DATA_FILE in list
+            }.getOrDefault(false)
+            if (found) return "$dir/$ARA_TRAINED_DATA_FILE"
+        }
+        return null
     }
 
     private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
@@ -210,6 +219,7 @@ class ArabicOcrEngine(
 
     companion object {
         private const val TAG = "ArabicOcrEngine"
+        private const val LEXICON_ASSET_DIR = "lexicon"
         private const val TESSDATA_DIR = "tessdata"
         private const val ARA_TRAINED_DATA_FILE = "ara.traineddata"
         private const val LANG_ARABIC = "ara"

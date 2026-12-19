@@ -106,6 +106,10 @@ class FloatingAssistantService : Service() {
             onAlternativeClick = { alt -> safeUiAction("alt_click") { handleAlternativeClick(alt) } },
             onToggleHamzaClick = { safeUiAction("hamza_click") { handleToggleHamzaClick() } },
             onScreenshotClick = { safeUiAction("screenshot_click") { handleScreenshotClick() } },
+            onDismissRequested = {
+                setRunningState(false)
+                stopSelf()
+            },
         )
 
         createNotificationChannel()

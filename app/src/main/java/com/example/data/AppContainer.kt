@@ -8,6 +8,7 @@ import com.example.data.ai.GeminiClient
 import com.example.data.ai.OpenAiCompatibleClient
 import com.example.data.ai.WhisperAndGeminiSttEngine
 import com.example.data.lexicon.ArabicLexiconRepositoryImpl
+import com.example.data.riddles.RiddleRulesRepository
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -53,6 +54,9 @@ object AppContainer {
     lateinit var arabicOcrEngine: ArabicOcrEngine
         private set
 
+    lateinit var riddleRulesRepository: RiddleRulesRepository
+        private set
+
     lateinit var offlineSttChecker: OfflineArabicSttEngine
         private set
 
@@ -72,6 +76,7 @@ object AppContainer {
             }
             lexiconRepository = ArabicLexiconRepositoryImpl(appCtx)
             arabicOcrEngine = ArabicOcrEngine(appCtx)
+            riddleRulesRepository = RiddleRulesRepository(appCtx)
             offlineSttChecker = OfflineArabicSttEngine(appCtx)
             val repo = PreferencesRepositoryImpl(appCtx)
             preferencesRepository = repo
@@ -106,6 +111,7 @@ object AppContainer {
                 formatArabicAnswerUseCase = formatArabicAnswerUseCase,
                 arabicLexiconRepository = lexiconRepository,
                 ocrTextExtractor = arabicOcrEngine,
+                riddleRulesProvider = riddleRulesRepository,
             )
             initialized = true
         }

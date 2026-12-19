@@ -14,6 +14,12 @@ val CamelFontFamily = FontFamily(
     Font(R.font.camel_bold, FontWeight.Bold),
 )
 
+val ZainFontFamily = FontFamily(
+    Font(R.font.zain, FontWeight.Normal),
+    Font(R.font.zain, FontWeight.Medium),
+    Font(R.font.zain, FontWeight.Bold),
+)
+
 val IbmPlexArabicFamily = FontFamily(
     Font(R.font.ibm_plex_sans_arabic, FontWeight.Normal),
     Font(R.font.ibm_plex_sans_arabic, FontWeight.Medium),
@@ -25,7 +31,8 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Medium),
 )
 
-// Golden Ratio (φ = 1.618, √φ = 1.272) typographic scale anchored on 18.sp base
+// Golden Ratio (φ = 1.618, √φ = 1.272) typographic scale:
+// Camel Year for headings/logo/prominent answers; Zain for body/buttons/settings.
 val IstraqTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = CamelFontFamily,
@@ -52,22 +59,22 @@ val IstraqTypography = Typography(
         lineHeight = 32.sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = CamelFontFamily,
+        fontFamily = ZainFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 18.sp,
-        lineHeight = 29.sp,
+        lineHeight = 28.sp,
     ),
     bodyMedium = TextStyle(
-        fontFamily = IbmPlexArabicFamily,
+        fontFamily = ZainFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 24.sp,
+        lineHeight = 23.sp,
     ),
     labelLarge = TextStyle(
-        fontFamily = CamelFontFamily,
+        fontFamily = ZainFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 28.sp,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = JetBrainsMonoFamily,

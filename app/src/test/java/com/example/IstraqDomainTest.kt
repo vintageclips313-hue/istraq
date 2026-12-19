@@ -14,7 +14,10 @@ import com.example.domain.model.LearnedTopic
 import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
+import com.example.domain.model.MatchRiddleRuleUseCase
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ProviderTier
+import com.example.domain.model.RiddleRulesProvider
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.UserErrorSanitizer
@@ -891,6 +894,111 @@ class IstraqDomainTest {
         assertTrue(lookup.matchedDefinitions.any { it.contains("عراقية") })
     }
 
+    @Test
+    fun `provider tier flags distinguish free tier providers and default safely`() {
+        assertEquals(ProviderTier.FREE, ProviderTier.fromPref(null))
+        assertEquals(ProviderTier.PAID, ProviderTier.fromPref("PAID"))
+        assertTrue(AiProvider.GEMINI.isFreeTier)
+        assertTrue(AiProvider.GROQ.isFreeTier)
+        assertTrue(AiProvider.OPENROUTER.isFreeTier)
+        assertFalse(AiProvider.OPENAI.isFreeTier)
+        assertFalse(AiProvider.ANTHROPIC.isFreeTier)
+        assertFalse(AiProvider.CUSTOM.isFreeTier)
+        assertFalse(PreferencesSnapshot().riddlesModeEnabled)
+    }
+
+    @Test
+    fun `riddle rule matcher parses json, matches longest type, handles silent failures, and only runs when enabled`() = runTest {
+        val sampleJson = """
+            {
+              "app": "مضمار",
+              "schema_version": 2,
+              "global_rules": {
+                "length_hint": "الرقم المرافق للسؤال يمثل عدد الحروف.",
+                "number_agreement": "المفرد يقابله مفرد والجمع يقابله جمع.",
+                "dialect_rule": "عند ذكر لهجة يُبحث عن الكلمة وفق نطقها في تلك اللهجة.",
+                "rare_lexicon_rule": "عند وجود لفظ معجمي نادر يُرجع إلى المعاجم اللغوية.",
+                "phonetic_shifts": {
+                  "العراقي": "القاف ← كاف أو جيم حسب السؤال"
+                }
+              },
+              "question_types": [
+                {
+                  "id": "maraya",
+                  "name": "مرايا",
+                  "answer_count": 2,
+                  "rule": "مرادف لكل كلمة لتكوين عبارة معروفة."
+                },
+                {
+                  "id": "maraya_mubham",
+                  "name": "مرايا مبهم",
+                  "answer_count": 1,
+                  "rule": "قواعد مرايا لكن الكلمتين تشيران إلى مسمى واحد محدد.",
+                  "example": { "question": "أصفر رنان", "answer": ["الذهب"] }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val matcher = MatchRiddleRuleUseCase()
+        val pack = matcher.parseJson(sampleJson)
+        assertTrue(pack != null)
+        assertNull(matcher.parseJson("{broken json"))
+        assertEquals("", matcher.buildCompactHint(null, "مرايا"))
+        assertEquals("", matcher.buildCompactHint(pack, "ما عاصمة فرنسا؟"))
+
+        val hint = matcher.buildCompactHint(pack, "مرايا مبهم 5 باللهجة العراقي")
+        assertTrue(hint.contains("مرايا مبهم"))
+        assertTrue(hint.contains("الذهب"))
+        assertTrue(hint.contains("الرقم المرافق للسؤال"))
+        assertTrue(hint.contains("المفرد يقابله مفرد"))
+        assertTrue(hint.contains("العراقي"))
+
+        var providerCalls = 0
+        var lastContextHint = ""
+        val fakeRiddleProvider = object : RiddleRulesProvider {
+            override fun buildCompactHint(queryText: String): String {
+                providerCalls++
+                return matcher.buildCompactHint(pack, queryText)
+            }
+        }
+        val fakeGateway = object : VoiceAssistantGateway {
+            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
+                VoiceQueryResult("الذهب", "عام", elapsedMs = 10L, isError = false)
+            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
+                lastContextHint = contextHint
+                return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 10L, isError = false)
+            }
+            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
+                VoiceQueryResult("الذهب", "عام", elapsedMs = 10L, isError = false)
+            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
+                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
+            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
+                Result.success("ok")
+        }
+
+        // Disabled by default: never called, no rule injected
+        val fakePrefsOff = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = false))
+        val ucOff = ProcessVoiceQuestionUseCase(
+            preferencesRepository = fakePrefsOff,
+            voiceAssistantGateway = fakeGateway,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            riddleRulesProvider = fakeRiddleProvider,
+        )
+        ucOff.processSpokenText("مرايا مبهم أصفر رنان")
+        assertEquals(0, providerCalls)
+        assertFalse(lastContextHint.contains("مرايا مبهم"))
+
+        // Enabled explicitly: called once and compact rule injected
+        fakePrefsOff.setRiddlesModeEnabled(true)
+        ucOff.processSpokenText("مرايا مبهم أصفر رنان")
+        assertEquals(1, providerCalls)
+        assertTrue(lastContextHint.contains("مرايا مبهم"))
+    }
+
     private class FakePreferencesRepository(initial: PreferencesSnapshot) : PreferencesRepository {
         private val _state = MutableStateFlow(initial)
         override val state: StateFlow<PreferencesSnapshot> = _state
@@ -899,6 +1007,14 @@ class IstraqDomainTest {
 
         override fun setRemoveHamza(removeHamza: Boolean) {
             _state.value = _state.value.copy(removeHamza = removeHamza)
+        }
+
+        override fun setRiddlesModeEnabled(enabled: Boolean) {
+            _state.value = _state.value.copy(riddlesModeEnabled = enabled)
+        }
+
+        override fun setProviderTier(tier: ProviderTier) {
+            _state.value = _state.value.copy(providerTier = tier)
         }
 
         override fun setManualTopic(topic: String) {

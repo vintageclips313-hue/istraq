@@ -6,6 +6,7 @@ import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.RiddleRulesProvider
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.ArabicLexiconRepository
@@ -20,6 +21,7 @@ class ProcessVoiceQuestionUseCase(
     private val formatArabicAnswerUseCase: FormatArabicAnswerUseCase,
     private val arabicLexiconRepository: ArabicLexiconRepository? = null,
     private val ocrTextExtractor: OcrTextExtractor? = null,
+    private val riddleRulesProvider: RiddleRulesProvider? = null,
 ) {
     suspend operator fun invoke(
         audioBytes: ByteArray,
@@ -241,13 +243,24 @@ class ProcessVoiceQuestionUseCase(
 
     private fun buildContextAndConfig(spokenHintText: String = ""): Pair<String, AiRequestConfig> {
         val snapshot = preferencesRepository.currentSnapshot()
-        val contextHint = sessionContextUseCase.buildContextHint(
+        val baseContextHint = sessionContextUseCase.buildContextHint(
             manualTopic = snapshot.manualTopic,
             learnedTopics = snapshot.learnedTopics,
             learnedExamples = snapshot.learnedExamples,
             guidePackName = snapshot.activeGuidePackLabel,
             guideInstruction = snapshot.importedGuideInstruction,
         )
+        val riddleHint = if (snapshot.riddlesModeEnabled && riddleRulesProvider != null) {
+            val queryForRiddle = spokenHintText.ifBlank {
+                if (snapshot.manualTopic != PreferencesSnapshot.MODE_AUTO) snapshot.manualTopic else ""
+            }
+            riddleRulesProvider.buildCompactHint(queryForRiddle)
+        } else {
+            ""
+        }
+        val contextHint = listOf(baseContextHint, riddleHint)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
         val vocabHint = sessionContextUseCase.buildVocabularyHint(
             learnedTopics = snapshot.learnedTopics,
             learnedExamples = snapshot.learnedExamples,
