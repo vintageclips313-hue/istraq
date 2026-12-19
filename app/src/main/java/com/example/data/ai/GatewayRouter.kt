@@ -80,20 +80,26 @@ class GatewayRouter(
         config: AiRequestConfig,
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
-        val enrichedConfig = enrichConfigFromLexiconIfEmpty(spokenText, config)
+        val cleanSpoken = spokenText.trim()
+        val enrichedConfig = enrichConfigFromLexiconIfEmpty(cleanSpoken, config)
         val prompt = buildQuestionPrompt(
             contextHint = contextHint,
             config = enrichedConfig,
-            spokenText = spokenText.trim(),
+            spokenText = cleanSpoken,
             isVision = false,
         )
-        executeWithValidation(
-            payload = QueryPayload.Text(spokenText.trim()),
+        val result = executeWithValidation(
+            payload = QueryPayload.Text(cleanSpoken),
             prompt = prompt,
             contextHint = contextHint,
             config = enrichedConfig,
             startMs = startMs,
         )
+        if (!result.isError && result.heard.isBlank() && cleanSpoken.isNotEmpty()) {
+            result.copy(heard = cleanSpoken)
+        } else {
+            result
+        }
     }
 
     override suspend fun askFromImage(
@@ -324,9 +330,10 @@ class GatewayRouter(
         if (isVision) {
             appendLine("- حلّل الصورة المرفقة بدقة واقرأ السؤال الأساسي فقط متجاهلاً العناصر الزخرفية.")
         } else if (!spokenText.isNullOrBlank()) {
-            appendLine("- النص المُفرّغ من صوت المستخدم: \"$spokenText\"")
+            appendLine("- النص المُفرّغ من المستخدم: \"$spokenText\"")
+            appendLine("- صحّح أولاً أي أخطاء سمعية شائعة (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) وحوّل اللهجات (العراقية، الخليجية، الشامية، المصرية) إلى معناها الفصيح الدقيق قبل استنتاج الإجابة.")
         } else {
-            appendLine("- استمع للتسجيل الصوتي بدقة وميّز الحروف العربية المتقاربة صوتياً (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) مع فهم الفصحى واللهجات (العراقية، الخليجية، الشامية، المصرية).")
+            appendLine("- استمع للتسجيل الصوتي بدقة وميّز الحروف العربية المتقاربة صوتياً (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) مع تحويل اللهجات (العراقية، الخليجية، الشامية، المصرية) إلى الفصحى قبل الإجابة.")
         }
 
         if (contextHint.isNotBlank()) {

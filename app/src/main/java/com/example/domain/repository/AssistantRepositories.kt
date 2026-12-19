@@ -8,6 +8,7 @@ import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
@@ -23,6 +24,8 @@ interface PreferencesRepository {
     fun setThinkingMode(mode: ThinkingMode)
     fun setAutoStopOnSilence(enabled: Boolean)
     fun setVoiceInputMode(mode: VoiceInputMode)
+    fun setScreenCaptureMode(mode: ScreenCaptureMode)
+    fun setUseLocalOcrForImages(enabled: Boolean)
     fun setShowScreenshotInPill(enabled: Boolean)
     fun setPillScale(scale: Float)
     fun setPillAlpha(alpha: Float)
@@ -76,13 +79,19 @@ interface ArabicLexiconRepository {
     fun deleteLexicon()
 }
 
+interface OcrTextExtractor {
+    fun isReady(): Boolean
+    fun extractArabicText(imageBytes: ByteArray): Result<String>
+}
+
 data class AiRequestConfig(
     val provider: AiProvider = AiProvider.GEMINI,
     val apiKey: String = "",
     val modelName: String = AiProvider.GEMINI.defaultModel,
     val customBaseUrl: String = "",
     val useGoogleSearch: Boolean = true,
-    val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
+    val useLocalOcr: Boolean = false,
+    val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
     val whisperProvider: AiProvider? = null,
     val whisperApiKey: String = "",

@@ -125,12 +125,14 @@ class GeminiClient(
     }
 
     private fun resolveThinkingLevel(thinkingMode: ThinkingMode): ThinkingLevel = when (thinkingMode) {
+        ThinkingMode.AUTO_SMART -> ThinkingLevel.MEDIUM
         ThinkingMode.FAST -> ThinkingLevel.LOW
         ThinkingMode.MEDIUM -> ThinkingLevel.MEDIUM
         ThinkingMode.HIGH -> ThinkingLevel.HIGH
     }
 
     private fun resolveThinkingLevelString(thinkingMode: ThinkingMode): String = when (thinkingMode) {
+        ThinkingMode.AUTO_SMART -> "medium"
         ThinkingMode.FAST -> "low"
         ThinkingMode.MEDIUM -> "medium"
         ThinkingMode.HIGH -> "high"
@@ -259,15 +261,41 @@ class GeminiClient(
         startMs: Long,
     ): VoiceQueryResult {
         return try {
-            val response = executeRestCall(payload, promptText, apiKey, modelName, useGoogleSearch, thinkingMode)
+            var response = executeRestCall(payload, promptText, apiKey, modelName, useGoogleSearch, thinkingMode)
             if (!response.isSuccess && useGoogleSearch && shouldRetryRestWithoutSearch(response.code, response.body)) {
-                val retry = executeRestCall(payload, promptText, apiKey, modelName, false, thinkingMode)
-                return mapRestOutcome(retry, SystemClock.elapsedRealtime() - startMs)
+                response = executeRestCall(payload, promptText, apiKey, modelName, false, thinkingMode)
+            }
+            if (!response.isSuccess && response.code in setOf(429, 503, 504) && modelName != PreferencesSnapshot.FALLBACK_GEMINI_MODEL) {
+                Log.w(TAG, "Gemini REST transient ${response.code} on $modelName; falling back to ${PreferencesSnapshot.FALLBACK_GEMINI_MODEL}")
+                val fallbackResp = executeRestCall(
+                    payload = payload,
+                    promptText = promptText,
+                    apiKey = apiKey,
+                    modelName = PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
+                    includeSearchTool = useGoogleSearch,
+                    thinkingMode = ThinkingMode.FAST,
+                )
+                return mapRestOutcome(fallbackResp, SystemClock.elapsedRealtime() - startMs)
             }
             mapRestOutcome(response, SystemClock.elapsedRealtime() - startMs)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            if (modelName != PreferencesSnapshot.FALLBACK_GEMINI_MODEL) {
+                val fallbackAttempt = runCatching {
+                    executeRestCall(
+                        payload = payload,
+                        promptText = promptText,
+                        apiKey = apiKey,
+                        modelName = PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
+                        includeSearchTool = false,
+                        thinkingMode = ThinkingMode.FAST,
+                    )
+                }.getOrNull()
+                if (fallbackAttempt != null && fallbackAttempt.isSuccess) {
+                    return mapRestOutcome(fallbackAttempt, SystemClock.elapsedRealtime() - startMs)
+                }
+            }
             Log.e(TAG, "Gemini REST error", t)
             val msg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "فشل الاتصال بخادم Gemini"
             VoiceQueryResult(msg, "عام", elapsedMs = SystemClock.elapsedRealtime() - startMs, isError = true)

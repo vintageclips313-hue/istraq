@@ -14,6 +14,7 @@ import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.repository.PreferencesRepository
@@ -203,6 +204,16 @@ class PreferencesRepositoryImpl(
 
     override fun setVoiceInputMode(mode: VoiceInputMode) {
         prefs.edit().putString(KEY_VOICE_INPUT_MODE, mode.prefValue).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
+        prefs.edit().putString(KEY_SCREEN_CAPTURE_MODE, mode.prefValue).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun setUseLocalOcrForImages(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_LOCAL_OCR, enabled).apply()
         _state.value = buildSnapshotFromCache()
     }
 
@@ -486,12 +497,14 @@ class PreferencesRepositoryImpl(
             providerModels = models,
             customBaseUrl = prefs.getString(KEY_CUSTOM_BASE_URL, "")?.trim().orEmpty(),
             voiceInputMode = VoiceInputMode.fromPref(prefs.getString(KEY_VOICE_INPUT_MODE, null)),
+            screenCaptureMode = ScreenCaptureMode.fromPref(prefs.getString(KEY_SCREEN_CAPTURE_MODE, null)),
             showScreenshotInPill = prefs.getBoolean(KEY_SHOW_SCREENSHOT_IN_PILL, true),
             pillScale = prefs.getFloat(KEY_PILL_SCALE, 1.0f).coerceIn(0.75f, 1.35f),
             pillAlpha = prefs.getFloat(KEY_PILL_ALPHA, 0.94f).coerceIn(0.35f, 1.0f),
             manualTopic = prefs.getString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
                 ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.MODE_AUTO },
             useGoogleSearch = prefs.getBoolean(KEY_USE_GOOGLE_SEARCH, true),
+            useLocalOcrForImages = prefs.getBoolean(KEY_USE_LOCAL_OCR, false),
             thinkingMode = ThinkingMode.fromPref(prefs.getString(KEY_THINKING_MODE, null)),
             autoStopOnSilence = prefs.getBoolean(KEY_AUTO_STOP_SILENCE, true),
             history = cachedHistory,
@@ -582,6 +595,8 @@ class PreferencesRepositoryImpl(
         private const val KEY_SELECTED_PROVIDER = "selected_provider"
         private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
         private const val KEY_VOICE_INPUT_MODE = "voice_input_mode"
+        private const val KEY_SCREEN_CAPTURE_MODE = "screen_capture_mode"
+        private const val KEY_USE_LOCAL_OCR = "use_local_ocr_images"
         private const val KEY_SHOW_SCREENSHOT_IN_PILL = "show_screenshot_in_pill"
         private const val KEY_PILL_SCALE = "pill_scale"
         private const val KEY_PILL_ALPHA = "pill_alpha"

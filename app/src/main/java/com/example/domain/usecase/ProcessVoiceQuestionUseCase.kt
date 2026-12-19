@@ -8,6 +8,7 @@ import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.ArabicLexiconRepository
+import com.example.domain.repository.OcrTextExtractor
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 
@@ -17,6 +18,7 @@ class ProcessVoiceQuestionUseCase(
     private val sessionContextUseCase: ManageSessionContextUseCase,
     private val formatArabicAnswerUseCase: FormatArabicAnswerUseCase,
     private val arabicLexiconRepository: ArabicLexiconRepository? = null,
+    private val ocrTextExtractor: OcrTextExtractor? = null,
 ) {
     suspend operator fun invoke(audioBytes: ByteArray): VoiceQueryResult {
         if (audioBytes.isEmpty()) {
@@ -64,6 +66,23 @@ class ProcessVoiceQuestionUseCase(
                 elapsedMs = 0L,
                 isError = true,
             )
+        }
+
+        val initialSnapshot = preferencesRepository.currentSnapshot()
+        if (initialSnapshot.useLocalOcrForImages && ocrTextExtractor != null && ocrTextExtractor.isReady()) {
+            val ocrText = ocrTextExtractor.extractArabicText(imageBytes).getOrNull()?.trim().orEmpty()
+            if (ocrText.length >= 4) {
+                val (contextHint, config) = buildContextAndConfig(spokenHintText = ocrText)
+                val ocrResult = voiceAssistantGateway.askFromText(
+                    spokenText = ocrText,
+                    contextHint = contextHint,
+                    config = config,
+                )
+                if (!ocrResult.isError) {
+                    val ensuredHeard = ocrResult.heard.ifBlank { ocrText }
+                    return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
+                }
+            }
         }
 
         val (contextHint, config) = buildContextAndConfig()
@@ -247,6 +266,7 @@ class ProcessVoiceQuestionUseCase(
             modelName = snapshot.activeModelName,
             customBaseUrl = snapshot.activeBaseUrl,
             useGoogleSearch = snapshot.useGoogleSearch,
+            useLocalOcr = snapshot.useLocalOcrForImages,
             thinkingMode = snapshot.thinkingMode,
             voiceInputMode = snapshot.voiceInputMode,
             whisperProvider = whisperCreds?.first,

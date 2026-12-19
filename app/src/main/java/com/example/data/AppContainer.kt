@@ -15,6 +15,8 @@ import com.example.domain.usecase.ImportQuestionGuideUseCase
 import com.example.domain.usecase.LearnedMemoryJsonUseCase
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.domain.usecase.ProcessVoiceQuestionUseCase
+import com.example.media.ArabicOcrEngine
+import com.example.media.OfflineArabicSttEngine
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -31,9 +33,9 @@ object AppContainer {
 
     private val sharedHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -45,6 +47,12 @@ object AppContainer {
         private set
 
     lateinit var lexiconRepository: ArabicLexiconRepositoryImpl
+        private set
+
+    lateinit var arabicOcrEngine: ArabicOcrEngine
+        private set
+
+    lateinit var offlineSttChecker: OfflineArabicSttEngine
         private set
 
     lateinit var voiceAssistantGateway: VoiceAssistantGateway
@@ -62,6 +70,8 @@ object AppContainer {
                 it.installUncaughtExceptionHandler()
             }
             lexiconRepository = ArabicLexiconRepositoryImpl(appCtx)
+            arabicOcrEngine = ArabicOcrEngine(appCtx)
+            offlineSttChecker = OfflineArabicSttEngine(appCtx)
             val repo = PreferencesRepositoryImpl(appCtx)
             preferencesRepository = repo
 
@@ -90,6 +100,7 @@ object AppContainer {
                 sessionContextUseCase = sessionContextUseCase,
                 formatArabicAnswerUseCase = formatArabicAnswerUseCase,
                 arabicLexiconRepository = lexiconRepository,
+                ocrTextExtractor = arabicOcrEngine,
             )
             initialized = true
         }

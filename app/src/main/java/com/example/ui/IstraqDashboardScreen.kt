@@ -28,12 +28,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,8 +76,10 @@ import com.example.R
 import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
+import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -90,6 +95,8 @@ fun IstraqDashboardScreen(
     snackbarHostState: SnackbarHostState,
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
+    onAnalyzeImageClick: () -> Unit,
+    onDismissImageAnalysisResult: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -97,6 +104,7 @@ fun IstraqDashboardScreen(
     onImportFileClick: () -> Unit,
     onImportLexiconClick: () -> Unit,
     onDeleteLexiconClick: () -> Unit,
+    onImportTessDataClick: () -> Unit,
     onExportMemoryClick: () -> Unit,
     onImportMemoryClick: () -> Unit,
     onSelectMode: (String) -> Unit,
@@ -116,11 +124,13 @@ fun IstraqDashboardScreen(
         modelName: String,
         customBaseUrl: String,
         voiceInputMode: VoiceInputMode,
+        screenCaptureMode: ScreenCaptureMode,
         showScreenshotInPill: Boolean,
         pillScale: Float,
         pillAlpha: Float,
         removeHamza: Boolean,
         useGoogleSearch: Boolean,
+        useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
@@ -155,6 +165,7 @@ fun IstraqDashboardScreen(
                     snackbarHostState.showSnackbar("تم حذف المعجم المحلي")
                 }
             },
+            onImportTessDataClick = onImportTessDataClick,
             onOpenKnowledgeMemory = {
                 showKnowledgeSheet = true
             },
@@ -173,18 +184,20 @@ fun IstraqDashboardScreen(
             onFetchModels = onFetchModels,
             onTestConnection = onTestConnection,
             onProviderChanged = onClearConnectionTest,
-            onSave = { provider, key, model, baseUrl, voiceMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+            onSave = { provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
                 onSaveAllSettings(
                     provider,
                     key,
                     model,
                     baseUrl,
                     voiceMode,
+                    captureMode,
                     showShot,
                     pillScale,
                     pillAlpha,
                     removeHamza,
                     useSearch,
+                    useLocalOcr,
                     thinkingMode,
                     autoStop,
                     manualTopic,
@@ -214,8 +227,9 @@ fun IstraqDashboardScreen(
                             .widthIn(max = 560.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 21.dp, vertical = 13.dp),
-                        verticalArrangement = Arrangement.spacedBy(26.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
+                        // 1 & 2: Top bar + Brand logo & tagline
                         HeroHeader(
                             isServiceRunning = uiState.isServiceRunning,
                             learnedCount = uiState.learnedExamples.size,
@@ -223,14 +237,24 @@ fun IstraqDashboardScreen(
                             onOpenSettings = { showSettingsScreen = true },
                         )
 
+                        // 3 & 4: Primary CTA (+ Analyze Image button) + Single-line non-wrapping status bar
                         PrimaryControlBlock(
                             uiState = uiState,
                             onStartFloatingClick = onStartFloatingClick,
                             onStopFloatingClick = onStopFloatingClick,
+                            onAnalyzeImageClick = onAnalyzeImageClick,
+                            onDismissImageResult = onDismissImageAnalysisResult,
+                            onCopyText = { text ->
+                                onCopyText(text)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("تم النسخ")
+                                }
+                            },
                             onRequestMicPermission = onRequestMicPermission,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                         )
 
+                        // 5: Latest Answers
                         LargeHistorySection(
                             history = uiState.history,
                             sessionContextUseCase = sessionContextUseCase,
@@ -407,6 +431,9 @@ private fun PrimaryControlBlock(
     uiState: MainUiState,
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
+    onAnalyzeImageClick: () -> Unit,
+    onDismissImageResult: () -> Unit,
+    onCopyText: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
 ) {
@@ -487,6 +514,58 @@ private fun PrimaryControlBlock(
             }
         }
 
+        OutlinedButton(
+            onClick = onAnalyzeImageClick,
+            enabled = !uiState.isAnalyzingImage,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("analyze_image_button"),
+        ) {
+            if (uiState.isAnalyzingImage) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "جاري تحليل الصورة...",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.ImageSearch,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.action_analyze_image),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.imageAnalysisResult != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            uiState.imageAnalysisResult?.let { result ->
+                InlineImageAnalysisCard(
+                    result = result,
+                    onCopy = { onCopyText(result.answer) },
+                    onDismiss = onDismissImageResult,
+                )
+            }
+        }
+
         val lexiconTag = if (uiState.lexiconStatus.isLoaded) " • معجم محلي" else ""
         val statusSummary = "${uiState.manualTopic} • ${uiState.activeGuideLabel} • ${uiState.learnedExamples.size} مثال$lexiconTag"
         Surface(
@@ -502,12 +581,81 @@ private fun PrimaryControlBlock(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun InlineImageAnalysisCard(
+    result: VoiceQueryResult,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("image_analysis_result_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (result.isError) "تنبيه تحليل الصورة" else "✦ ${result.topic}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!result.isError) {
+                        IconButton(onClick = onCopy) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = stringResource(R.string.action_copy),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "إغلاق",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = result.answer,
+                style = MaterialTheme.typography.titleLarge,
+                color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
+            )
+            if (result.heard.isNotBlank() && !result.isError) {
+                Text(
+                    text = "المستخرج: ${result.heard}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

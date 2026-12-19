@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.util.Log
+import com.example.domain.model.ArabicRareLexiconIndex
 import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
@@ -32,6 +33,9 @@ class ArabicLexiconRepositoryImpl(
 
     @Volatile
     private var hasCollocations: Boolean = false
+
+    @Volatile
+    private var hasRareAnswersIndex: Boolean = false
 
     @Volatile
     private var wordColumns: Set<String> = emptySet()
@@ -78,6 +82,7 @@ class ArabicLexiconRepositoryImpl(
 
             hasDefinitionsFts = inspection.hasDefinitionsFts
             hasCollocations = inspection.hasCollocations
+            hasRareAnswersIndex = inspection.hasRareAnswersIndex
             wordColumns = inspection.wordColumns
             val nextStatus = LexiconStatus(
                 isLoaded = true,
@@ -98,12 +103,16 @@ class ArabicLexiconRepositoryImpl(
         constraintKind: LetterConstraintKind?,
         seedWords: List<String>,
     ): LexiconQueryHint {
+        val bundledHint = runCatching {
+            ArabicRareLexiconIndex.lookup(spokenOrTopicText, constraintKind, seedWords)
+        }.getOrDefault(LexiconQueryHint())
+
         if (!_status.value.isLoaded || !lexiconFile.exists()) {
-            return LexiconQueryHint()
+            return bundledHint
         }
         val startNs = System.nanoTime()
         return runCatching {
-            val db = getReadableDatabase() ?: return LexiconQueryHint()
+            val db = getReadableDatabase() ?: return bundledHint
             val normalizedTokens = extractArabicTokens("$spokenOrTopicText ${seedWords.joinToString(" ")}")
             val seedTokens = (seedWords.map { normalizeArabic(it) } + normalizedTokens)
                 .filter { it.length >= 2 }
@@ -152,14 +161,21 @@ class ArabicLexiconRepositoryImpl(
                 queryCollocations(db, normalizedTokens, collocations)
             }
 
+            if (hasRareAnswersIndex && normalizedTokens.isNotEmpty()) {
+                queryRareAnswersIndex(db, normalizedTokens, candidates, definitions)
+            }
+
+            candidates.addAll(bundledHint.candidates)
+            definitions.addAll(bundledHint.matchedDefinitions)
+
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             LexiconQueryHint(
                 candidates = candidates.take(8),
-                matchedDefinitions = definitions.take(4),
+                matchedDefinitions = definitions.take(6),
                 matchedCollocations = collocations.take(4),
-                lookupElapsedMs = elapsedMs,
+                lookupElapsedMs = elapsedMs + bundledHint.lookupElapsedMs,
             )
-        }.getOrDefault(LexiconQueryHint())
+        }.getOrDefault(bundledHint)
     }
 
     override fun deleteLexicon() {
@@ -169,6 +185,7 @@ class ArabicLexiconRepositoryImpl(
         }
         hasDefinitionsFts = false
         hasCollocations = false
+        hasRareAnswersIndex = false
         wordColumns = emptySet()
         prefs.edit()
             .remove(KEY_LEXICON_FILE_NAME)
@@ -189,6 +206,7 @@ class ArabicLexiconRepositoryImpl(
         }
         hasDefinitionsFts = info.hasDefinitionsFts
         hasCollocations = info.hasCollocations
+        hasRareAnswersIndex = info.hasRareAnswersIndex
         wordColumns = info.wordColumns
         val savedName = prefs.getString(KEY_LEXICON_FILE_NAME, "arabic_lexicon.db")?.trim()
             ?.ifEmpty { "arabic_lexicon.db" } ?: "arabic_lexicon.db"
@@ -204,6 +222,7 @@ class ArabicLexiconRepositoryImpl(
         val wordColumns: Set<String>,
         val hasDefinitionsFts: Boolean,
         val hasCollocations: Boolean,
+        val hasRareAnswersIndex: Boolean,
     )
 
     private fun inspectDatabaseFile(file: File): DbInspection? {
@@ -236,6 +255,7 @@ class ArabicLexiconRepositoryImpl(
                 wordColumns = cols,
                 hasDefinitionsFts = "definitions_fts" in tables,
                 hasCollocations = "collocations" in tables,
+                hasRareAnswersIndex = "rare_answers_index" in tables,
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Invalid lexicon database schema", t)
@@ -407,6 +427,40 @@ class ArabicLexiconRepositoryImpl(
                 if (first.isNotEmpty() && second.isNotEmpty()) {
                     val label = if (meaning.isNotEmpty()) "$first $second ($meaning)" else "$first $second"
                     outCollocations.add(label)
+                }
+            }
+        }
+    }
+
+    private fun queryRareAnswersIndex(
+        db: SQLiteDatabase,
+        tokens: List<String>,
+        outCandidates: MutableSet<String>,
+        outDefinitions: MutableSet<String>,
+    ) {
+        val selected = tokens.filter { it.length >= 2 }.take(3)
+        if (selected.isEmpty()) return
+        val placeholders = selected.joinToString(",") { "?" }
+        val sql = """
+            SELECT term, root, tag FROM rare_answers_index
+            WHERE term_norm IN ($placeholders) OR root IN ($placeholders)
+            LIMIT 8
+        """.trimIndent()
+        val args = (selected + selected).toTypedArray()
+        runCatching {
+            db.rawQuery(sql, args).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val term = cursor.getString(0)?.trim().orEmpty()
+                    val root = cursor.getString(1)?.trim().orEmpty()
+                    val tag = cursor.getString(2)?.trim().orEmpty()
+                    if (term.isNotEmpty()) {
+                        outCandidates.add(term)
+                        val desc = listOfNotNull(
+                            tag.takeIf { it.isNotEmpty() },
+                            root.takeIf { it.isNotEmpty() }?.let { "جذر: $it" },
+                        ).joinToString(" • ")
+                        if (desc.isNotEmpty()) outDefinitions.add("$term [$desc]")
+                    }
                 }
             }
         }

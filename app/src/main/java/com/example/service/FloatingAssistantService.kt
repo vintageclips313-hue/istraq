@@ -21,15 +21,19 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import android.app.Activity
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppContainer
 import com.example.domain.model.AssistantOverlayState
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.VoiceInputMode
-import com.example.media.AndroidSpeechRecognizerHelper
 import com.example.media.AudioRecorderHelper
+import com.example.media.OfflineArabicSttEngine
+import com.example.media.ScreenCaptureHelper
 import com.example.ui.OverlayController
 import com.example.ui.PillState
+import com.example.ui.ScreenCapturePermissionActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,15 +42,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FloatingAssistantService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private lateinit var audioRecorder: AudioRecorderHelper
-    private lateinit var speechRecognizerHelper: AndroidSpeechRecognizerHelper
+    private lateinit var offlineSttEngine: OfflineArabicSttEngine
+    private lateinit var screenCaptureHelper: ScreenCaptureHelper
     private lateinit var overlayController: OverlayController
 
     private var vadMonitorJob: Job? = null
@@ -75,13 +82,14 @@ class FloatingAssistantService : Service() {
         super.onCreate()
         AppContainer.ensureInitialized(this)
         audioRecorder = AudioRecorderHelper(this)
-        speechRecognizerHelper = AndroidSpeechRecognizerHelper(this)
+        offlineSttEngine = OfflineArabicSttEngine(this)
+        screenCaptureHelper = ScreenCaptureHelper(this)
 
         overlayController = OverlayController(
             context = this,
             sessionContextUseCase = AppContainer.sessionContextUseCase,
             amplitudeProvider = {
-                if (usingLiveSpeechRecognizer) speechRecognizerHelper.getCurrentAmplitude()
+                if (usingLiveSpeechRecognizer) offlineSttEngine.getCurrentAmplitude()
                 else audioRecorder.getMaxAmplitude()
             },
             onPillClick = { safeUiAction("pill_click") { handlePillClick() } },
@@ -148,7 +156,7 @@ class FloatingAssistantService : Service() {
         return hasMic && hasOverlay
     }
 
-    private fun startForegroundCompat(): Boolean {
+    private fun startForegroundCompat(includeMediaProjection: Boolean = false): Boolean {
         if (ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
@@ -159,11 +167,12 @@ class FloatingAssistantService : Service() {
         return try {
             val notification = buildNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
+                val types = if (includeMediaProjection) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                } else {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+                }
+                startForeground(NOTIFICATION_ID, notification, types)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -186,7 +195,7 @@ class FloatingAssistantService : Service() {
 
             is AssistantOverlayState.Recording -> {
                 if (usingLiveSpeechRecognizer) {
-                    speechRecognizerHelper.stopListening()
+                    offlineSttEngine.stopListening()
                 } else {
                     stopQuestionRecordingAndSolve()
                 }
@@ -194,7 +203,7 @@ class FloatingAssistantService : Service() {
 
             is AssistantOverlayState.CorrectionRecording -> {
                 if (usingLiveSpeechRecognizer) {
-                    speechRecognizerHelper.stopListening()
+                    offlineSttEngine.stopListening()
                 } else {
                     stopCorrectionRecordingAndSave()
                 }
@@ -218,14 +227,15 @@ class FloatingAssistantService : Service() {
         val needsStt = snapshot.voiceInputMode == VoiceInputMode.STT_FIRST || !snapshot.selectedProvider.supportsDirectAudio
         val hasWhisper = snapshot.whisperCredentials() != null
 
-        if (needsStt && !hasWhisper && AndroidSpeechRecognizerHelper.isAvailable(this)) {
+        if (needsStt && !hasWhisper && offlineSttEngine.isOfflineOrFallbackAvailable()) {
             val vocabHint = AppContainer.sessionContextUseCase.buildVocabularyHint(
                 learnedTopics = snapshot.learnedTopics,
                 learnedExamples = snapshot.learnedExamples,
                 guidePackName = snapshot.activeGuidePackLabel,
             )
-            val started = speechRecognizerHelper.startListening(
+            val started = offlineSttEngine.startListening(
                 vocabularyHint = vocabHint,
+                preferVosk = true,
                 onFinalResult = { spokenText ->
                     usingLiveSpeechRecognizer = false
                     safeUiAction("stt_final") { solveFromSpokenText(spokenText) }
@@ -338,7 +348,7 @@ class FloatingAssistantService : Service() {
         vadMonitorJob = null
         pendingCorrectionContext = null
         if (usingLiveSpeechRecognizer) {
-            speechRecognizerHelper.cancel()
+            offlineSttEngine.cancel()
             usingLiveSpeechRecognizer = false
         }
         audioRecorder.cancelAndDelete()
@@ -384,9 +394,10 @@ class FloatingAssistantService : Service() {
         val needsStt = snapshot.voiceInputMode == VoiceInputMode.STT_FIRST || !snapshot.selectedProvider.supportsDirectAudio
         val hasWhisper = snapshot.whisperCredentials() != null
 
-        if (needsStt && !hasWhisper && AndroidSpeechRecognizerHelper.isAvailable(this)) {
-            val started = speechRecognizerHelper.startListening(
+        if (needsStt && !hasWhisper && offlineSttEngine.isOfflineOrFallbackAvailable()) {
+            val started = offlineSttEngine.startListening(
                 vocabularyHint = "${ctx.topic}، ${ctx.heard}",
+                preferVosk = true,
                 onFinalResult = { spokenAnswer ->
                     usingLiveSpeechRecognizer = false
                     pendingCorrectionContext = null
@@ -509,18 +520,35 @@ class FloatingAssistantService : Service() {
 
     private fun handleScreenshotClick() {
         if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
-        if (!IstraqAccessibilityService.isConnected) {
-            overlayController.showAccessibilityActivationAlert {
-                runCatching {
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val captureMode = AppContainer.preferencesRepository.currentSnapshot().screenCaptureMode
+        when (captureMode) {
+            ScreenCaptureMode.ACCESSIBILITY_ONLY -> {
+                if (!IstraqAccessibilityService.isConnected) {
+                    overlayController.showAccessibilityActivationAlert {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
                     }
-                    startActivity(intent)
+                    return
+                }
+                captureSingleFrameViaAccessibilityAndSolve()
+            }
+
+            ScreenCaptureMode.ACCESSIBILITY_FIRST -> {
+                if (IstraqAccessibilityService.isConnected) {
+                    captureSingleFrameViaAccessibilityAndSolve()
+                } else {
+                    captureSingleFrameViaMediaProjectionAndSolve()
                 }
             }
-            return
+
+            ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME -> {
+                captureSingleFrameViaMediaProjectionAndSolve()
+            }
         }
-        captureSingleFrameViaAccessibilityAndSolve()
     }
 
     private fun captureSingleFrameViaAccessibilityAndSolve() {
@@ -538,7 +566,60 @@ class FloatingAssistantService : Service() {
                 throw ce
             } catch (t: Throwable) {
                 overlayController.setOverlayVisibleForScreenshot(true)
-                AppContainer.crashLogManager.recordNonFatal("captureSingleFrame", t)
+                AppContainer.crashLogManager.recordNonFatal("captureSingleFrameAccessibility", t)
+                presentErrorCard(friendlyErrorMessage(t, getString(R.string.vision_capture_failed)))
+                overlayController.setPillState(PillState.IDLE)
+            }
+        }
+    }
+
+    private fun captureSingleFrameViaMediaProjectionAndSolve() {
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
+        overlayController.setPillState(PillState.SENDING)
+        serviceScope.launch {
+            try {
+                overlayController.setOverlayVisibleForScreenshot(false)
+                val permIntent = Intent(this@FloatingAssistantService, ScreenCapturePermissionActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                }
+                startActivity(permIntent)
+
+                val grant = withTimeoutOrNull(30_000L) {
+                    AppContainer.overlayStateHolder.mediaProjectionGrants.first()
+                }
+                if (grant == null || grant.resultCode != Activity.RESULT_OK || grant.data == null) {
+                    overlayController.setOverlayVisibleForScreenshot(true)
+                    AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
+                    overlayController.setPillState(PillState.IDLE)
+                    Toast.makeText(
+                        this@FloatingAssistantService,
+                        "تم إلغاء مشاركة الشاشة أو انتهت المهلة",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                delay(180L)
+                startForegroundCompat(includeMediaProjection = true)
+                val jpegBytes = try {
+                    screenCaptureHelper.captureSingleFrameJpeg(
+                        resultCode = grant.resultCode,
+                        data = grant.data,
+                    )
+                } finally {
+                    // Revert immediately so no permanent screen-recording indicator stays active
+                    startForegroundCompat(includeMediaProjection = false)
+                }
+                overlayController.setOverlayVisibleForScreenshot(true)
+                solveCapturedJpeg(jpegBytes)
+            } catch (ce: CancellationException) {
+                startForegroundCompat(includeMediaProjection = false)
+                overlayController.setOverlayVisibleForScreenshot(true)
+                throw ce
+            } catch (t: Throwable) {
+                startForegroundCompat(includeMediaProjection = false)
+                overlayController.setOverlayVisibleForScreenshot(true)
+                AppContainer.crashLogManager.recordNonFatal("captureSingleFrameMediaProjection", t)
                 presentErrorCard(friendlyErrorMessage(t, getString(R.string.vision_capture_failed)))
                 overlayController.setPillState(PillState.IDLE)
             }
@@ -739,7 +820,7 @@ class FloatingAssistantService : Service() {
         setRunningState(false)
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
         serviceScope.cancel()
-        speechRecognizerHelper.cancel()
+        offlineSttEngine.release()
         audioRecorder.cancelAndDelete()
         overlayController.destroy()
         super.onDestroy()

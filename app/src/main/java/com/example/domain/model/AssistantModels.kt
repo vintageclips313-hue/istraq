@@ -150,7 +150,38 @@ data class LexiconQueryHint(
         get() = candidates.isEmpty() && matchedDefinitions.isEmpty() && matchedCollocations.isEmpty()
 }
 
+enum class ScreenCaptureMode(
+    val prefValue: String,
+    val labelAr: String,
+    val subtitleAr: String,
+) {
+    ACCESSIBILITY_FIRST(
+        prefValue = "ACCESSIBILITY_FIRST",
+        labelAr = "تلقائي ذكي (إمكانية الوصول أولاً)",
+        subtitleAr = "يستخدم إمكانية الوصول مباشرة، وإن لم تكن مفعّلة يطلب لقطة واحدة بمشاركة الشاشة",
+    ),
+    ACCESSIBILITY_ONLY(
+        prefValue = "ACCESSIBILITY_ONLY",
+        labelAr = "إمكانية الوصول فقط",
+        subtitleAr = "يلتقط بضغطة واحدة عبر خدمة تسهيل الوصول دون نافذة مشاركة الشاشة",
+    ),
+    MEDIA_PROJECTION_SINGLE_FRAME(
+        prefValue = "MEDIA_PROJECTION_SINGLE_FRAME",
+        labelAr = "مشاركة الشاشة لمرة واحدة",
+        subtitleAr = "يلتقط إطاراً واحداً ويحرر الجلسة فوراً دون إبقاء أيقونة تسجيل",
+    );
+
+    companion object {
+        fun fromPref(value: String?): ScreenCaptureMode {
+            val clean = value?.trim().orEmpty()
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) }
+                ?: ACCESSIBILITY_FIRST
+        }
+    }
+}
+
 enum class ThinkingMode(val prefValue: String, val labelAr: String) {
+    AUTO_SMART("AUTO_SMART", "تلقائي ذكي"),
     FAST("FAST", "سريع LOW"),
     MEDIUM("MEDIUM", "دقيق MEDIUM"),
     HIGH("HIGH", "عميق HIGH");
@@ -159,10 +190,11 @@ enum class ThinkingMode(val prefValue: String, val labelAr: String) {
         fun fromPref(value: String?): ThinkingMode {
             val clean = value?.trim().orEmpty()
             return when {
+                clean.equals("AUTO_SMART", ignoreCase = true) || clean.equals("AUTO", ignoreCase = true) -> AUTO_SMART
                 clean.equals("FAST", ignoreCase = true) -> FAST
                 clean.equals("MEDIUM", ignoreCase = true) || clean.equals("BALANCED", ignoreCase = true) -> MEDIUM
                 clean.equals("HIGH", ignoreCase = true) || clean.equals("DEEP", ignoreCase = true) -> HIGH
-                else -> HIGH
+                else -> AUTO_SMART
             }
         }
     }
@@ -221,12 +253,14 @@ data class PreferencesSnapshot(
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,
     val pillAlpha: Float = 0.94f,
     val manualTopic: String = MODE_AUTO,
     val useGoogleSearch: Boolean = true,
-    val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
+    val useLocalOcrForImages: Boolean = false,
+    val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val autoStopOnSilence: Boolean = true,
     val history: List<HistoryItem> = emptyList(),
     val learnedTopics: List<LearnedTopic> = emptyList(),

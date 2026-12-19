@@ -14,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.SnackbarHostState
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.ui.IstraqDashboardScreen
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         configureAppCheck(this, intent)
+        handleIncomingSharedImage(intent)
 
         val darkBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(
@@ -53,6 +56,32 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 var pendingAutoStart by remember { mutableStateOf(false) }
+
+                val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.analyzeImageUri(uri)
+                    }
+                }
+
+                val tessTrainedDataPickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.importTessTrainedDataFromUri(uri) { result ->
+                            scope.launch {
+                                result.onSuccess {
+                                    snackbarHostState.showSnackbar("تم استيراد ملف اللغة العربية (ara.traineddata)")
+                                }.onFailure { err ->
+                                    snackbarHostState.showSnackbar(
+                                        err.localizedMessage ?: "تعذر استيراد ara.traineddata"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 val documentPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
@@ -229,6 +258,12 @@ class MainActivity : ComponentActivity() {
                     snackbarHostState = snackbarHostState,
                     onStartFloatingClick = { startFloatingFlow() },
                     onStopFloatingClick = { viewModel.stopFloatingService() },
+                    onAnalyzeImageClick = {
+                        pickVisualMediaLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
                     onRequestMicPermission = {
                         pendingAutoStart = false
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -268,6 +303,9 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onDeleteLexiconClick = { viewModel.deleteLexicon() },
+                    onImportTessDataClick = {
+                        tessTrainedDataPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                    },
                     onExportMemoryClick = {
                         exportMemoryLauncher.launch("istraq_memory.json")
                     },
@@ -289,18 +327,20 @@ class MainActivity : ComponentActivity() {
                         viewModel.testConnection(provider, key, model, baseUrl)
                     },
                     onClearConnectionTest = { viewModel.clearConnectionTest() },
-                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
                         viewModel.saveAllSettings(
                             provider = provider,
                             apiKey = key,
                             modelName = model,
                             customBaseUrl = baseUrl,
                             voiceInputMode = voiceMode,
+                            screenCaptureMode = captureMode,
                             showScreenshotInPill = showShot,
                             pillScale = pillScale,
                             pillAlpha = pillAlpha,
                             removeHamza = removeHamza,
                             useGoogleSearch = useSearch,
+                            useLocalOcrForImages = useLocalOcr,
                             thinkingMode = thinkingMode,
                             autoStopOnSilence = autoStop,
                             manualTopic = manualTopic,
@@ -309,6 +349,22 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingSharedImage(intent)
+    }
+
+    private fun handleIncomingSharedImage(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        if (!mime.startsWith("image/", ignoreCase = true)) return
+        val sharedUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            ?: return
+        viewModel.analyzeImageUri(sharedUri)
+        intent.action = null
     }
 
     override fun onResume() {

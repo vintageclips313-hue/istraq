@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -21,12 +23,16 @@ import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
+import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.service.FloatingAssistantService
 import com.example.service.IstraqAccessibilityService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 data class PermissionsUiState(
     val hasMic: Boolean = false,
@@ -60,12 +68,14 @@ data class MainUiState(
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,
     val pillAlpha: Float = 0.94f,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val useGoogleSearch: Boolean = true,
-    val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
+    val useLocalOcrForImages: Boolean = false,
+    val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val autoStopOnSilence: Boolean = true,
     val history: List<HistoryItem> = emptyList(),
     val learnedTopics: List<LearnedTopic> = emptyList(),
@@ -76,6 +86,10 @@ data class MainUiState(
     val dominantTopic: String = "عام",
     val lexiconStatus: LexiconStatus = LexiconStatus(),
     val lastCrashLog: String = "",
+    val voskReady: Boolean = false,
+    val tessOcrReady: Boolean = false,
+    val isAnalyzingImage: Boolean = false,
+    val imageAnalysisResult: VoiceQueryResult? = null,
 ) {
     val activeGuideLabel: String
         get() = importedFileName.substringBeforeLast('.').trim().ifEmpty { "عام" }
@@ -99,10 +113,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val importGuideUseCase = AppContainer.importQuestionGuideUseCase
     private val memoryJsonUseCase = AppContainer.learnedMemoryJsonUseCase
     private val gateway = AppContainer.voiceAssistantGateway
+    private val processUseCase = AppContainer.processVoiceQuestionUseCase
+    private val ocrEngine = AppContainer.arabicOcrEngine
+    private val offlineSttChecker = AppContainer.offlineSttChecker
     val sessionContextUseCase: ManageSessionContextUseCase = AppContainer.sessionContextUseCase
 
     private val _permissions = MutableStateFlow(readPermissions(application))
     private val _lastCrashLog = MutableStateFlow(crashLogManager.readCrashLog())
+    private val _voskReady = MutableStateFlow(offlineSttChecker.isVoskModelAvailable())
+    private val _tessOcrReady = MutableStateFlow(ocrEngine.isReady())
+    private val _isAnalyzingImage = MutableStateFlow(false)
+    private val _imageAnalysisResult = MutableStateFlow<VoiceQueryResult?>(null)
 
     private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
@@ -129,11 +150,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private val engineFlagsFlow = combine(
+        _voskReady,
+        _tessOcrReady,
+        _isAnalyzingImage,
+        _imageAnalysisResult,
+    ) { voskReady, tessReady, analyzing, imageRes ->
+        EngineBundle(
+            voskReady = voskReady,
+            tessOcrReady = tessReady,
+            isAnalyzingImage = analyzing,
+            imageAnalysisResult = imageRes,
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         runtimeFlagsFlow,
+        engineFlagsFlow,
         prefsRepo.state,
         sessionContextUseCase.sessionTurns,
-    ) { runtime, snapshot, turns ->
+    ) { runtime, engine, snapshot, turns ->
         MainUiState(
             permissions = runtime.permissions,
             isServiceRunning = runtime.isRunning,
@@ -144,11 +180,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             providerModels = snapshot.providerModels,
             customBaseUrl = snapshot.customBaseUrl,
             voiceInputMode = snapshot.voiceInputMode,
+            screenCaptureMode = snapshot.screenCaptureMode,
             showScreenshotInPill = snapshot.showScreenshotInPill,
             pillScale = snapshot.pillScale,
             pillAlpha = snapshot.pillAlpha,
             manualTopic = snapshot.manualTopic,
             useGoogleSearch = snapshot.useGoogleSearch,
+            useLocalOcrForImages = snapshot.useLocalOcrForImages,
             thinkingMode = snapshot.thinkingMode,
             autoStopOnSilence = snapshot.autoStopOnSilence,
             history = snapshot.history,
@@ -160,6 +198,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dominantTopic = sessionContextUseCase.getDominantTopic(),
             lexiconStatus = runtime.lexiconStatus,
             lastCrashLog = runtime.crashLog,
+            voskReady = engine.voskReady,
+            tessOcrReady = engine.tessOcrReady,
+            isAnalyzingImage = engine.isAnalyzingImage,
+            imageAnalysisResult = engine.imageAnalysisResult,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -175,6 +217,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val crashLog: String,
     )
 
+    private data class EngineBundle(
+        val voskReady: Boolean,
+        val tessOcrReady: Boolean,
+        val isAnalyzingImage: Boolean,
+        val imageAnalysisResult: VoiceQueryResult?,
+    )
+
     private fun buildInitialState(app: Application): MainUiState {
         val snap = prefsRepo.currentSnapshot()
         return MainUiState(
@@ -187,11 +236,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             providerModels = snap.providerModels,
             customBaseUrl = snap.customBaseUrl,
             voiceInputMode = snap.voiceInputMode,
+            screenCaptureMode = snap.screenCaptureMode,
             showScreenshotInPill = snap.showScreenshotInPill,
             pillScale = snap.pillScale,
             pillAlpha = snap.pillAlpha,
             manualTopic = snap.manualTopic,
             useGoogleSearch = snap.useGoogleSearch,
+            useLocalOcrForImages = snap.useLocalOcrForImages,
             thinkingMode = snap.thinkingMode,
             autoStopOnSilence = snap.autoStopOnSilence,
             history = snap.history,
@@ -203,6 +254,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dominantTopic = sessionContextUseCase.getDominantTopic(),
             lexiconStatus = lexiconRepo.status.value,
             lastCrashLog = crashLogManager.readCrashLog(),
+            voskReady = offlineSttChecker.isVoskModelAvailable(),
+            tessOcrReady = ocrEngine.isReady(),
         )
     }
 
@@ -210,11 +263,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _permissions.value = readPermissions(getApplication())
         overlayStateHolder.setAccessibilityConnected(IstraqAccessibilityService.isConnected)
         _lastCrashLog.value = crashLogManager.readCrashLog()
+        _voskReady.value = offlineSttChecker.isVoskModelAvailable()
+        _tessOcrReady.value = ocrEngine.isReady()
     }
 
     fun clearCrashLog() {
         crashLogManager.clearCrashLog()
         _lastCrashLog.value = ""
+    }
+
+    fun analyzeImageUri(uri: Uri) {
+        if (_isAnalyzingImage.value) return
+        _isAnalyzingImage.value = true
+        _imageAnalysisResult.value = null
+        viewModelScope.launch {
+            try {
+                val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImageUri(uri) }
+                if (jpegBytes == null || jpegBytes.isEmpty()) {
+                    _imageAnalysisResult.value = VoiceQueryResult(
+                        answer = "تعذر قراءة الصورة المختارة",
+                        topic = "تنبيه",
+                        elapsedMs = 0L,
+                        isError = true,
+                    )
+                    return@launch
+                }
+                val result = processUseCase.processImage(jpegBytes)
+                if (!result.isError && result.answer.isNotBlank()) {
+                    copyTextToClipboard(result.answer)
+                }
+                _imageAnalysisResult.value = result
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                crashLogManager.recordNonFatal("MainViewModel.analyzeImageUri", t)
+                _imageAnalysisResult.value = VoiceQueryResult(
+                    answer = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "تعذر تحليل الصورة",
+                    topic = "تنبيه",
+                    elapsedMs = 0L,
+                    isError = true,
+                )
+            } finally {
+                _isAnalyzingImage.value = false
+            }
+        }
+    }
+
+    fun dismissImageAnalysisResult() {
+        _imageAnalysisResult.value = null
+    }
+
+    fun importTessTrainedDataFromUri(uri: Uri, onComplete: (Result<Boolean>) -> Unit) {
+        viewModelScope.launch {
+            val res = ocrEngine.importTrainedDataFromUri(uri)
+            _tessOcrReady.value = ocrEngine.isReady()
+            onComplete(res)
+        }
+    }
+
+    private fun decodeAndCompressImageUri(uri: Uri): ByteArray? {
+        val resolver = getApplication<Application>().contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1400 || bounds.outHeight / sampleSize > 1400) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bitmap = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOpts)
+        } ?: return null
+
+        return try {
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            val scaled = if (maxSide > 1400) {
+                val ratio = 1400f / maxSide.toFloat()
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            if (scaled !== bitmap) runCatching { scaled.recycle() }
+            runCatching { bitmap.recycle() }
+            out.toByteArray()
+        } catch (t: Throwable) {
+            runCatching { bitmap.recycle() }
+            throw t
+        }
     }
 
     fun importLexiconFromUri(uri: Uri, onComplete: (Result<LexiconStatus>) -> Unit) {
@@ -351,11 +499,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         modelName: String,
         customBaseUrl: String,
         voiceInputMode: VoiceInputMode,
+        screenCaptureMode: ScreenCaptureMode,
         showScreenshotInPill: Boolean,
         pillScale: Float,
         pillAlpha: Float,
         removeHamza: Boolean,
         useGoogleSearch: Boolean,
+        useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
@@ -367,11 +517,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customBaseUrl = customBaseUrl,
         )
         prefsRepo.setVoiceInputMode(voiceInputMode)
+        prefsRepo.setScreenCaptureMode(screenCaptureMode)
         prefsRepo.setShowScreenshotInPill(showScreenshotInPill)
         prefsRepo.setPillScale(pillScale)
         prefsRepo.setPillAlpha(pillAlpha)
         prefsRepo.setRemoveHamza(removeHamza)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
+        prefsRepo.setUseLocalOcrForImages(useLocalOcrForImages)
         prefsRepo.setThinkingMode(thinkingMode)
         prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
         prefsRepo.setManualTopic(manualTopic)

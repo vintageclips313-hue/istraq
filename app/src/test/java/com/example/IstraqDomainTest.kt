@@ -5,6 +5,7 @@ import com.example.data.ai.GatewayRouter
 import com.example.data.ai.QueryPayload
 import com.example.data.ai.SpeechToTextEngine
 import com.example.domain.model.AiProvider
+import com.example.domain.model.ArabicRareLexiconIndex
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
@@ -12,11 +13,13 @@ import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.ArabicLexiconRepository
+import com.example.domain.repository.OcrTextExtractor
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -279,6 +282,24 @@ class IstraqDomainTest {
             providerApiKeys = mapOf(AiProvider.OPENROUTER to "or-key")
         )
         assertNull(noWhisper.whisperCredentials())
+
+        assertEquals(ThinkingMode.AUTO_SMART, ThinkingMode.fromPref(null))
+        assertEquals(ThinkingMode.AUTO_SMART, ThinkingMode.fromPref("AUTO_SMART"))
+        assertEquals(ThinkingMode.FAST, ThinkingMode.fromPref("FAST"))
+        assertEquals(ScreenCaptureMode.ACCESSIBILITY_FIRST, ScreenCaptureMode.fromPref(null))
+        assertEquals(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME, ScreenCaptureMode.fromPref("MEDIA_PROJECTION_SINGLE_FRAME"))
+    }
+
+    @Test
+    fun `arabic rare lexicon index resolves dialects and rare competition vocabulary offline`() {
+        val dialectHint = ArabicRareLexiconIndex.lookup("شنو معنى العسجد هسه")
+        assertTrue(dialectHint.candidates.contains("العسجد"))
+        assertTrue(dialectHint.matchedDefinitions.any { it.contains("عراقية") || it.contains("خليجية") })
+        assertTrue(dialectHint.matchedDefinitions.any { it.contains("العسجد") && it.contains("الذهب") })
+
+        val anagramHint = ArabicRareLexiconIndex.lookup("بحر", constraintKind = LetterConstraintKind.ANAGRAM_2)
+        assertTrue(anagramHint.candidates.contains("حرب"))
+        assertTrue(anagramHint.candidates.contains("حبر"))
     }
 
     @Test
@@ -594,6 +615,89 @@ class IstraqDomainTest {
         assertEquals("اب / با", imageRes.answer)
     }
 
+    @Test
+    fun `process image uses local OCR text-only routing when enabled and falls back to vision when missing`() = runTest {
+        var textCalls = 0
+        var imageCalls = 0
+        var lastSpoken = ""
+
+        val fakeGateway = object : VoiceAssistantGateway {
+            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
+                VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
+
+            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig): VoiceQueryResult {
+                textCalls++
+                lastSpoken = spokenText
+                return VoiceQueryResult(
+                    answer = "طوكيو",
+                    topic = "جغرافيا",
+                    heard = "",
+                    elapsedMs = 95L,
+                    isError = false,
+                )
+            }
+
+            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig): VoiceQueryResult {
+                imageCalls++
+                return VoiceQueryResult(
+                    answer = "باريس",
+                    topic = "جغرافيا",
+                    heard = "عاصمة فرنسا",
+                    elapsedMs = 150L,
+                    isError = false,
+                )
+            }
+
+            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
+                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
+
+            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+
+            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
+                Result.success("ok")
+        }
+
+        val readyOcr = object : OcrTextExtractor {
+            override fun isReady(): Boolean = true
+            override fun extractArabicText(imageBytes: ByteArray): Result<String> =
+                Result.success("ما هي عاصمة اليابان؟")
+        }
+
+        val missingOcr = object : OcrTextExtractor {
+            override fun isReady(): Boolean = false
+            override fun extractArabicText(imageBytes: ByteArray): Result<String> =
+                Result.failure(IllegalStateException("ara.traineddata missing"))
+        }
+
+        val prefs = FakePreferencesRepository(PreferencesSnapshot(useLocalOcrForImages = true))
+        val ocrUseCase = ProcessVoiceQuestionUseCase(
+            preferencesRepository = prefs,
+            voiceAssistantGateway = fakeGateway,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            ocrTextExtractor = readyOcr,
+        )
+
+        val ocrRes = ocrUseCase.processImage(byteArrayOf(10, 20))
+        assertEquals(1, textCalls)
+        assertEquals(0, imageCalls)
+        assertEquals("طوكيو", ocrRes.answer)
+        assertEquals("ما هي عاصمة اليابان؟", lastSpoken)
+        assertEquals("ما هي عاصمة اليابان؟", ocrRes.heard)
+
+        val fallbackUseCase = ProcessVoiceQuestionUseCase(
+            preferencesRepository = prefs,
+            voiceAssistantGateway = fakeGateway,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            ocrTextExtractor = missingOcr,
+        )
+        val visionRes = fallbackUseCase.processImage(byteArrayOf(10, 20))
+        assertEquals(1, imageCalls)
+        assertEquals("باريس", visionRes.answer)
+    }
+
     private class FakePreferencesRepository(initial: PreferencesSnapshot) : PreferencesRepository {
         private val _state = MutableStateFlow(initial)
         override val state: StateFlow<PreferencesSnapshot> = _state
@@ -622,6 +726,14 @@ class IstraqDomainTest {
 
         override fun setVoiceInputMode(mode: VoiceInputMode) {
             _state.value = _state.value.copy(voiceInputMode = mode)
+        }
+
+        override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
+            _state.value = _state.value.copy(screenCaptureMode = mode)
+        }
+
+        override fun setUseLocalOcrForImages(enabled: Boolean) {
+            _state.value = _state.value.copy(useLocalOcrForImages = enabled)
         }
 
         override fun setShowScreenshotInPill(enabled: Boolean) {
