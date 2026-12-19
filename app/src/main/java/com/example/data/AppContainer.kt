@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.example.data.ai.AnthropicClient
 import com.example.data.ai.GatewayRouter
 import com.example.data.ai.GeminiClient
@@ -33,9 +34,9 @@ object AppContainer {
 
     private val sharedHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -75,9 +76,12 @@ object AppContainer {
             val repo = PreferencesRepositoryImpl(appCtx)
             preferencesRepository = repo
 
-            val geminiClient = GeminiClient(sharedHttpClient)
-            val openAiClient = OpenAiCompatibleClient(sharedHttpClient)
-            val anthropicClient = AnthropicClient(sharedHttpClient)
+            val attemptLogger: (String) -> Unit = { entry ->
+                crashLogManager.recordModelAttempt(entry)
+            }
+            val geminiClient = GeminiClient(sharedHttpClient, onAttemptLog = attemptLogger)
+            val openAiClient = OpenAiCompatibleClient(sharedHttpClient, onAttemptLog = attemptLogger)
+            val anthropicClient = AnthropicClient(sharedHttpClient, onAttemptLog = attemptLogger)
             val sttEngine = WhisperAndGeminiSttEngine(
                 whisperSttClient = WhisperSttClient(sharedHttpClient),
                 geminiClient = geminiClient,
@@ -92,6 +96,7 @@ object AppContainer {
                 lexiconLookup = { text, kind ->
                     lexiconRepository.queryForHint(spokenOrTopicText = text, constraintKind = kind)
                 },
+                nowMs = { SystemClock.elapsedRealtime() },
             )
 
             processVoiceQuestionUseCase = ProcessVoiceQuestionUseCase(

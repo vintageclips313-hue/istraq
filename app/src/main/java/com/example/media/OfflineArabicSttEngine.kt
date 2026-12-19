@@ -139,6 +139,7 @@ class OfflineArabicSttEngine(
 
     fun release() {
         cancel()
+        androidSpeechFallback.release()
         runCatching { voskModel?.close() }
         voskModel = null
         scope.cancel()

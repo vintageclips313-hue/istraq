@@ -1,6 +1,7 @@
 package com.example.domain.usecase
 
 import com.example.domain.model.ArabicLetterRuleMatcher
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LexiconQueryHint
@@ -20,7 +21,10 @@ class ProcessVoiceQuestionUseCase(
     private val arabicLexiconRepository: ArabicLexiconRepository? = null,
     private val ocrTextExtractor: OcrTextExtractor? = null,
 ) {
-    suspend operator fun invoke(audioBytes: ByteArray): VoiceQueryResult {
+    suspend operator fun invoke(
+        audioBytes: ByteArray,
+        onPartialAnswer: ((String) -> Unit)? = null,
+    ): VoiceQueryResult {
         if (audioBytes.isEmpty()) {
             return VoiceQueryResult(
                 answer = "لم يتم التقاط صوت واضح، حاول مجدداً",
@@ -35,11 +39,15 @@ class ProcessVoiceQuestionUseCase(
             audioBytes = audioBytes,
             contextHint = contextHint,
             config = config,
+            onPartialAnswer = onPartialAnswer,
         )
         return finalizeQueryResult(rawResult)
     }
 
-    suspend fun processSpokenText(spokenText: String): VoiceQueryResult {
+    suspend fun processSpokenText(
+        spokenText: String,
+        onPartialAnswer: ((String) -> Unit)? = null,
+    ): VoiceQueryResult {
         val cleaned = spokenText.trim()
         if (cleaned.isEmpty()) {
             return VoiceQueryResult(
@@ -54,11 +62,15 @@ class ProcessVoiceQuestionUseCase(
             spokenText = cleaned,
             contextHint = contextHint,
             config = config,
+            onPartialAnswer = onPartialAnswer,
         )
         return finalizeQueryResult(rawResult)
     }
 
-    suspend fun processImage(imageBytes: ByteArray): VoiceQueryResult {
+    suspend fun processImage(
+        imageBytes: ByteArray,
+        onPartialAnswer: ((String) -> Unit)? = null,
+    ): VoiceQueryResult {
         if (imageBytes.isEmpty()) {
             return VoiceQueryResult(
                 answer = "تعذر التقاط صورة واضحة",
@@ -78,6 +90,7 @@ class ProcessVoiceQuestionUseCase(
                     spokenText = extractedOcrText,
                     contextHint = contextHint,
                     config = config,
+                    onPartialAnswer = onPartialAnswer,
                 )
                 val ensuredHeard = ocrResult.heard.ifBlank { extractedOcrText }
                 if (!ocrResult.isError) {
@@ -94,6 +107,7 @@ class ProcessVoiceQuestionUseCase(
             imageBytes = imageBytes,
             contextHint = contextHint,
             config = config,
+            onPartialAnswer = onPartialAnswer,
         )
         val preservedHeard = rawResult.heard.ifBlank { extractedOcrText }
         return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
@@ -127,14 +141,17 @@ class ProcessVoiceQuestionUseCase(
         )
 
         val formatted = formatArabicAnswerUseCase(rawCorrection.answer, snapshot.removeHamza)
+        val safeElapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(rawCorrection.elapsedMs)
         val isError = rawCorrection.isError || formatted.isBlank()
         if (isError) {
             return VoiceQueryResult(
                 answer = formatted.ifBlank { "تعذر سماع التصحيح بوضوح" },
                 topic = canonicalTopic,
                 heard = heardQuestion,
-                elapsedMs = rawCorrection.elapsedMs,
+                elapsedMs = safeElapsedMs,
                 isError = true,
+                modelUsed = rawCorrection.modelUsed,
+                technicalDetails = rawCorrection.technicalDetails,
             )
         }
 
@@ -151,8 +168,9 @@ class ProcessVoiceQuestionUseCase(
             topic = canonicalTopic,
             heard = heardQuestion,
             rejectedAnswers = (existingRejected + wrongAnswer).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-            elapsedMs = rawCorrection.elapsedMs,
+            elapsedMs = safeElapsedMs,
             isError = false,
+            modelUsed = rawCorrection.modelUsed,
         )
     }
 
@@ -298,6 +316,8 @@ class ProcessVoiceQuestionUseCase(
         val cleanHeard = rawResult.heard.trim()
         val canonicalTopic = ArabicLetterRuleMatcher.normalizeTopicName(rawResult.topic)
 
+        val safeElapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(rawResult.elapsedMs)
+
         if (!finalIsError) {
             sessionContextUseCase.recordTurn(
                 topic = canonicalTopic,
@@ -313,7 +333,7 @@ class ProcessVoiceQuestionUseCase(
                 HistoryItem(
                     topic = canonicalTopic,
                     answer = finalAnswer,
-                    elapsedMs = rawResult.elapsedMs,
+                    elapsedMs = safeElapsedMs,
                     heard = cleanHeard,
                 )
             )
@@ -327,9 +347,10 @@ class ProcessVoiceQuestionUseCase(
             check = rawResult.check,
             alternatives = formattedAlternatives,
             rejectedAnswers = rawResult.rejectedAnswers,
-            elapsedMs = rawResult.elapsedMs,
+            elapsedMs = safeElapsedMs,
             isError = finalIsError,
             technicalDetails = rawResult.technicalDetails,
+            modelUsed = rawResult.modelUsed,
         )
     }
 }

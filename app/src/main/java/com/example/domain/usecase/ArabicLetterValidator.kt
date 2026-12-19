@@ -78,7 +78,7 @@ class ArabicLetterValidator {
         if (words.size != expectedWordCount) {
             return LetterValidationResult(
                 isValid = false,
-                reason = "يتطلب هذا النوع $expectedWordCount كلمات مفصولة بـ /، والمُرجع يحتوي على ${words.size}",
+                reason = "يتطلب هذا النوع $expectedWordCount كلمات مفصولة بفاصلة (،)، والمُرجع يحتوي على ${words.size}",
                 applied = true,
             )
         }
@@ -108,7 +108,7 @@ class ArabicLetterValidator {
             return if (strictWordPair) {
                 LetterValidationResult(
                     isValid = false,
-                    reason = "يتطلب هذا النوع كلمتين مفصولتين بـ /",
+                    reason = "يتطلب هذا النوع كلمتين مفصولتين بفاصلة (،)",
                     applied = true,
                 )
             } else {
@@ -150,7 +150,7 @@ class ArabicLetterValidator {
         if (words.size != 2) {
             return LetterValidationResult(
                 isValid = false,
-                reason = "يتطلب هذا النوع كلمتين مفصولتين بـ /",
+                reason = "يتطلب هذا النوع كلمتين مفصولتين بفاصلة (،)",
                 applied = true,
             )
         }

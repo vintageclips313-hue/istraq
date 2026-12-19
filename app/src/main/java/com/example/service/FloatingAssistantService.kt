@@ -275,7 +275,10 @@ class FloatingAssistantService : Service() {
         overlayController.setPillState(PillState.SENDING)
         serviceScope.launch {
             try {
-                val result = AppContainer.processVoiceQuestionUseCase.processSpokenText(spokenText)
+                val result = AppContainer.processVoiceQuestionUseCase.processSpokenText(
+                    spokenText = spokenText,
+                    onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
+                )
                 presentResult(
                     answer = result.answer,
                     topic = result.topic,
@@ -314,7 +317,10 @@ class FloatingAssistantService : Service() {
         serviceScope.launch {
             try {
                 val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
-                val result = AppContainer.processVoiceQuestionUseCase(audioBytes)
+                val result = AppContainer.processVoiceQuestionUseCase(
+                    audioBytes = audioBytes,
+                    onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
+                )
                 presentResult(
                     answer = result.answer,
                     topic = result.topic,
@@ -653,7 +659,10 @@ class FloatingAssistantService : Service() {
         }
 
         try {
-            val result = AppContainer.processVoiceQuestionUseCase.processImage(jpegBytes)
+            val result = AppContainer.processVoiceQuestionUseCase.processImage(
+                imageBytes = jpegBytes,
+                onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
+            )
             presentResult(
                 answer = result.answer,
                 topic = result.topic,
@@ -671,6 +680,17 @@ class FloatingAssistantService : Service() {
             presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
         } finally {
             overlayController.setPillState(PillState.IDLE)
+        }
+    }
+
+    private fun handleStreamingPartial(partial: String) {
+        if (AppContainer.overlayStateHolder.overlayState.value !is AssistantOverlayState.Processing) return
+        val clean = partial.trim()
+        if (clean.isEmpty()) return
+        val removeHamza = AppContainer.preferencesRepository.currentSnapshot().removeHamza
+        val formatted = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
+        if (formatted.isNotBlank()) {
+            overlayController.showStreamingPartial(formatted)
         }
     }
 

@@ -20,6 +20,7 @@ interface AiProviderClient {
         config: AiRequestConfig,
         startMs: Long,
         useCorrectionSchema: Boolean = false,
+        onPartialText: ((String) -> Unit)? = null,
     ): VoiceQueryResult
 
     suspend fun fetchModels(
@@ -42,9 +43,15 @@ object AiResponseParser {
         val alternatives: List<String>,
     )
 
-    fun toVoiceQueryResult(rawText: String, elapsedMs: Long): VoiceQueryResult {
+    fun toVoiceQueryResult(rawText: String, elapsedMs: Long, modelUsed: String = ""): VoiceQueryResult {
         if (rawText.isBlank()) {
-            return VoiceQueryResult("لم يتم استلام إجابة", "عام", elapsedMs = elapsedMs, isError = true)
+            return VoiceQueryResult(
+                answer = "لم يتم استلام إجابة",
+                topic = "عام",
+                elapsedMs = elapsedMs,
+                isError = true,
+                modelUsed = modelUsed,
+            )
         }
         val parsed = parseStructuredResult(rawText)
         return if (parsed.answer.isBlank()) {
@@ -56,6 +63,7 @@ object AiResponseParser {
                 alternatives = parsed.alternatives,
                 elapsedMs = elapsedMs,
                 isError = true,
+                modelUsed = modelUsed,
             )
         } else {
             VoiceQueryResult(
@@ -67,8 +75,53 @@ object AiResponseParser {
                 alternatives = parsed.alternatives,
                 elapsedMs = elapsedMs,
                 isError = false,
+                modelUsed = modelUsed,
             )
         }
+    }
+
+    /**
+     * Extracts the earliest displayable answer text (or first non-empty line) while a JSON or plain-text
+     * response is still streaming, so the overlay updates immediately on the first chunk.
+     */
+    fun extractPartialAnswer(rawSoFar: String): String {
+        val cleaned = rawSoFar
+            .replace(Regex("```json\\s*", RegexOption.IGNORE_CASE), "")
+            .replace("```", "")
+            .trimStart()
+        if (cleaned.isEmpty()) return ""
+
+        val answerKeyIdx = cleaned.indexOf("\"answer\"")
+        if (answerKeyIdx >= 0) {
+            val colonIdx = cleaned.indexOf(':', answerKeyIdx + 8)
+            if (colonIdx < 0) return ""
+            val quoteStart = cleaned.indexOf('"', colonIdx + 1)
+            if (quoteStart < 0) return ""
+            val sb = StringBuilder()
+            var i = quoteStart + 1
+            while (i < cleaned.length) {
+                val ch = cleaned[i]
+                if (ch == '\\' && i + 1 < cleaned.length) {
+                    val next = cleaned[i + 1]
+                    when (next) {
+                        'n', 'r' -> break
+                        '"', '\\', '/' -> sb.append(next)
+                        else -> sb.append(next)
+                    }
+                    i += 2
+                    continue
+                }
+                if (ch == '"' || ch == '\n' || ch == '\r') break
+                sb.append(ch)
+                i++
+            }
+            return stripCitations(sb.toString()).trim()
+        }
+
+        if (cleaned.startsWith("{")) return ""
+        return stripCitations(
+            cleaned.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        )
     }
 
     fun parseStructuredResult(rawText: String): ParsedResponse {

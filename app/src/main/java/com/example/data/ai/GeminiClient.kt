@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import com.example.domain.model.AiProvider
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.UserErrorSanitizer
@@ -35,18 +36,19 @@ import org.json.JSONObject
 
 class GeminiClient(
     private val httpClient: OkHttpClient,
+    private val onAttemptLog: ((String) -> Unit)? = null,
 ) : AiProviderClient {
 
     private val answerSchema by lazy {
         Schema.obj(
             properties = mapOf(
-                "heard" to Schema.string(description = "تفريغ دقيق للسؤال كما سُمع أو قُرئ"),
-                "topic" to Schema.string(description = "تصنيف السؤال المطابق للدليل أو المجال الحقيقي للسؤال"),
-                "check" to Schema.string(description = "تحقق منطقي وجذري مختصر"),
-                "answer" to Schema.string(description = "الإجابة النهائية الصحيحة فقط بأقل كلمات ممكنة دون شرح أو نقطة"),
+                "heard" to Schema.string(description = "تفريغ مختصر للسؤال"),
+                "topic" to Schema.string(description = "تصنيف السؤال"),
+                "check" to Schema.string(description = "تحقق مختصر جداً"),
+                "answer" to Schema.string(description = "أقصر إجابة مباشرة فقط؛ افصل بين إجابتين بفاصلة عربية (،) وليس (/)، وأرقام إنجليزية 0-9"),
                 "alternatives" to Schema.array(
                     items = Schema.string(),
-                    description = "أقوى بديلين مختصرين إن وجدا وإلا مصفوفة فارغة",
+                    description = "بديل واحد أو بديلان مختصران إن وجدا",
                 ),
             ),
             optionalProperties = listOf("alternatives"),
@@ -57,7 +59,7 @@ class GeminiClient(
         Schema.obj(
             properties = mapOf(
                 "answer" to Schema.string(
-                    description = "الإجابة النهائية الصحيحة المنطوقة فقط دون أي شرح أو نقطة"
+                    description = "الإجابة النهائية الصحيحة المنطوقة فقط دون أي شرح"
                 ),
             )
         )
@@ -69,7 +71,9 @@ class GeminiClient(
         config: AiRequestConfig,
         startMs: Long,
         useCorrectionSchema: Boolean,
+        onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
+        val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
         val modelName = config.modelName.trim().ifEmpty { AiProvider.GEMINI.defaultModel }
         val apiKey = config.apiKey.trim()
         return if (apiKey.isNotEmpty()) {
@@ -80,7 +84,8 @@ class GeminiClient(
                 modelName = modelName,
                 useGoogleSearch = config.useGoogleSearch && !useCorrectionSchema,
                 thinkingMode = config.thinkingMode,
-                startMs = startMs,
+                startMs = effectiveStartMs,
+                onPartialText = onPartialText,
             )
         } else {
             askViaFirebase(
@@ -90,7 +95,8 @@ class GeminiClient(
                 useGoogleSearch = config.useGoogleSearch && !useCorrectionSchema,
                 thinkingMode = config.thinkingMode,
                 schema = if (useCorrectionSchema) correctionAnswerSchema else answerSchema,
-                startMs = startMs,
+                startMs = effectiveStartMs,
+                onPartialText = onPartialText,
             )
         }
     }
@@ -132,14 +138,14 @@ class GeminiClient(
     }
 
     private fun resolveThinkingLevel(thinkingMode: ThinkingMode): ThinkingLevel = when (thinkingMode) {
-        ThinkingMode.AUTO_SMART -> ThinkingLevel.MEDIUM
+        ThinkingMode.AUTO_SMART -> ThinkingLevel.LOW
         ThinkingMode.FAST -> ThinkingLevel.LOW
         ThinkingMode.MEDIUM -> ThinkingLevel.MEDIUM
         ThinkingMode.HIGH -> ThinkingLevel.HIGH
     }
 
     private fun resolveThinkingLevelString(thinkingMode: ThinkingMode): String = when (thinkingMode) {
-        ThinkingMode.AUTO_SMART -> "medium"
+        ThinkingMode.AUTO_SMART -> "low"
         ThinkingMode.FAST -> "low"
         ThinkingMode.MEDIUM -> "medium"
         ThinkingMode.HIGH -> "high"
@@ -157,7 +163,7 @@ class GeminiClient(
                 responseMimeType = "application/json"
                 responseSchema = schema
             }
-            maxOutputTokens = 1024
+            maxOutputTokens = MAX_OUTPUT_TOKENS
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
             }
@@ -176,11 +182,12 @@ class GeminiClient(
         }
     }
 
-    private fun fallbackModelsChain(primaryModel: String): List<String> {
+    private fun modelAttemptChain(primaryModel: String): List<String> {
         return listOf(
+            primaryModel,
             PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
             STABLE_FAST_BACKUP_MODEL,
-        ).distinct().filter { it != primaryModel }
+        ).distinct()
     }
 
     private suspend fun askViaFirebase(
@@ -191,6 +198,7 @@ class GeminiClient(
         thinkingMode: ThinkingMode,
         schema: Schema,
         startMs: Long,
+        onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
         val inputContent = content {
             when (payload) {
@@ -201,93 +209,83 @@ class GeminiClient(
             text(promptText)
         }
 
-        val primary = buildFirebaseModel(modelName, useGoogleSearch, thinkingMode, schema)
-        val fallbackThinking = if (thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
-        val fallbacks = fallbackModelsChain(modelName).map { candidate ->
-            buildFirebaseModel(candidate, useGoogleSearch, fallbackThinking, schema)
-        }
+        val models = modelAttemptChain(modelName)
+        val attemptTrail = mutableListOf<String>()
+        var lastError: Throwable? = null
+        var lastModel = modelName
 
-        return try {
-            val rawJson = runWithFallback(primary, fallbacks) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(inputContent).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) buffer.append(delta)
-                }
-                buffer.toString()
-            }
-            AiResponseParser.toVoiceQueryResult(rawJson, SystemClock.elapsedRealtime() - startMs)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            if (useGoogleSearch && t is Exception && isSearchToolFailure(t)) {
-                Log.w(TAG, "Firebase Google Search failed; retrying without search tool", t)
-                return askViaFirebase(
-                    payload = payload,
-                    promptText = promptText,
-                    modelName = modelName,
-                    useGoogleSearch = false,
-                    thinkingMode = thinkingMode,
-                    schema = schema,
-                    startMs = startMs,
-                )
-            }
-            val elapsed = SystemClock.elapsedRealtime() - startMs
-            Log.e(TAG, "Firebase AI Logic error", t)
-            val sanitized = UserErrorSanitizer.fromThrowable(
-                t = t,
-                providerLabel = AiProvider.GEMINI.displayNameAr,
-                modelName = modelName,
-                fallbackMessage = if (t is TimeoutCancellationException) {
-                    "انتهت مهلة الاتصال، أعد المحاولة"
-                } else {
-                    "تعذر الاتصال بخدمة الذكاء الاصطناعي"
-                },
-            )
-            VoiceQueryResult(
-                answer = sanitized.userMessage,
-                topic = "تنبيه",
-                elapsedMs = elapsed,
-                isError = true,
-                technicalDetails = sanitized.technicalDetails,
-            )
-        }
-    }
-
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallbacks: List<GenerativeModel>,
-        block: suspend (GenerativeModel) -> T,
-    ): T {
-        val primaryTimeout = if (fallbacks.isEmpty()) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-        var lastError: Throwable
-        try {
-            return withTimeout(primaryTimeout) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
+        for ((idx, candidateModel) in models.withIndex()) {
             currentCoroutineContext().ensureActive()
-            lastError = e
-            if (fallbacks.isEmpty()) throw e
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            lastError = e
-            if (fallbacks.isEmpty() || !isTransientAiFailure(e)) throw e
-        }
+            lastModel = candidateModel
+            val useSearchHere = idx == 0 && useGoogleSearch
+            val thinkingHere = if (idx > 0 && thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+            val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+            val attemptStart = SystemClock.elapsedRealtime()
+            val model = buildFirebaseModel(candidateModel, useSearchHere, thinkingHere, schema)
+            var lastEmitted = ""
 
-        for (backup in fallbacks) {
-            currentCoroutineContext().ensureActive()
             try {
-                return withTimeout(FALLBACK_TIMEOUT_MS) { block(backup) }
+                val rawJson = withTimeout(timeoutMs) {
+                    val buffer = StringBuilder()
+                    model.generateContentStream(inputContent).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            buffer.append(delta)
+                            if (onPartialText != null) {
+                                val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
+                                if (partial.isNotEmpty() && partial != lastEmitted) {
+                                    lastEmitted = partial
+                                    onPartialText(partial)
+                                }
+                            }
+                        }
+                    }
+                    buffer.toString()
+                }
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                attemptTrail.add("$candidateModel -> OK (${attemptMs} ms)")
+                logAttempts(attemptTrail)
+                val totalElapsed = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs)
+                return AiResponseParser.toVoiceQueryResult(rawJson, totalElapsed, modelUsed = candidateModel)
             } catch (ce: CancellationException) {
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (ce !is TimeoutCancellationException) throw ce
                 currentCoroutineContext().ensureActive()
+                attemptTrail.add("$candidateModel -> TIMEOUT (${attemptMs} ms)")
                 lastError = ce
-            } catch (e: Exception) {
-                lastError = e
-                if (!isTransientAiFailure(e)) throw e
+            } catch (t: Throwable) {
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                lastError = t
+                val transient = t is Exception && isTransientAiFailure(t)
+                val searchOnlyErr = useSearchHere && t is Exception && isSearchToolOnlyFailure(t)
+                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName} (${attemptMs} ms)")
+                if (!transient && !searchOnlyErr) {
+                    break
+                }
             }
         }
-        throw lastError
+
+        logAttempts(attemptTrail)
+        val elapsed = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs)
+        val err = lastError ?: IllegalStateException("تعذر الاتصال بخدمة الذكاء الاصطناعي")
+        val sanitized = UserErrorSanitizer.fromThrowable(
+            t = err,
+            providerLabel = AiProvider.GEMINI.displayNameAr,
+            modelName = lastModel,
+            fallbackMessage = if (err is TimeoutCancellationException) {
+                "انتهت مهلة الاتصال، أعد المحاولة"
+            } else {
+                "تعذر الاتصال بخدمة الذكاء الاصطناعي"
+            },
+        )
+        return VoiceQueryResult(
+            answer = sanitized.userMessage,
+            topic = "تنبيه",
+            elapsedMs = elapsed,
+            isError = true,
+            technicalDetails = "${sanitized.technicalDetails}\nالمحاولات: ${attemptTrail.joinToString(" | ")}",
+            modelUsed = lastModel,
+        )
     }
 
     private data class RestOutcome(
@@ -305,74 +303,70 @@ class GeminiClient(
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
         startMs: Long,
+        onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
-        val fallbackThinking = if (thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+        val models = modelAttemptChain(modelName)
+        val attemptTrail = mutableListOf<String>()
         var lastThrown: Throwable? = null
         var lastOutcome: RestOutcome? = null
 
-        val primaryTimeout = if (fallbackModelsChain(modelName).isEmpty()) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-        try {
-            var response = withTimeout(primaryTimeout) {
-                executeRestCall(payload, promptText, apiKey, modelName, useGoogleSearch, thinkingMode)
-            }
-            if (!response.isSuccess && useGoogleSearch && shouldRetryRestWithoutSearch(response.code, response.body)) {
-                response = withTimeout(primaryTimeout) {
-                    executeRestCall(payload, promptText, apiKey, modelName, false, thinkingMode)
-                }
-            }
-            if (response.isSuccess || response.code !in TRANSIENT_HTTP_CODES) {
-                return mapRestOutcome(response, SystemClock.elapsedRealtime() - startMs)
-            }
-            lastOutcome = response
-        } catch (ce: CancellationException) {
-            if (ce !is TimeoutCancellationException) throw ce
+        // Each model in the chain is attempted at most ONCE (no repeated retries on 429/502/503/504).
+        for ((idx, candidateModel) in models.withIndex()) {
             currentCoroutineContext().ensureActive()
-            lastThrown = ce
-        } catch (t: Throwable) {
-            lastThrown = t
-            if (isNonTransientClientError(t)) {
-                val sanitized = UserErrorSanitizer.fromThrowable(t, AiProvider.GEMINI.displayNameAr, modelName)
-                return VoiceQueryResult(
-                    answer = sanitized.userMessage,
-                    topic = "تنبيه",
-                    elapsedMs = SystemClock.elapsedRealtime() - startMs,
-                    isError = true,
-                    technicalDetails = sanitized.technicalDetails,
-                )
-            }
-        }
+            val includeSearch = idx == 0 && useGoogleSearch
+            val thinkingHere = if (idx > 0 && thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+            val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+            val attemptStart = SystemClock.elapsedRealtime()
 
-        // AUTO_SMART / transient 429 or 503 fallback chain starting with fast & stable models
-        for (backupModel in fallbackModelsChain(modelName)) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Gemini REST fallback triggered -> $backupModel (after ${lastOutcome?.code ?: lastThrown?.javaClass?.simpleName})")
             try {
-                val backupResp = withTimeout(FALLBACK_TIMEOUT_MS) {
-                    executeRestCall(
+                val response = withTimeout(timeoutMs) {
+                    executeRestStreamCall(
                         payload = payload,
                         promptText = promptText,
                         apiKey = apiKey,
-                        modelName = backupModel,
-                        includeSearchTool = false,
-                        thinkingMode = fallbackThinking,
+                        modelName = candidateModel,
+                        includeSearchTool = includeSearch,
+                        thinkingMode = thinkingHere,
+                        onPartialText = onPartialText,
                     )
                 }
-                if (backupResp.isSuccess || backupResp.code !in TRANSIENT_HTTP_CODES) {
-                    return mapRestOutcome(backupResp, SystemClock.elapsedRealtime() - startMs)
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                if (response.isSuccess) {
+                    attemptTrail.add("$candidateModel -> OK (${attemptMs} ms)")
+                    logAttempts(attemptTrail)
+                    return mapRestOutcome(
+                        outcome = response,
+                        elapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs),
+                        attemptTrail = attemptTrail,
+                    )
                 }
-                lastOutcome = backupResp
+
+                attemptTrail.add("$candidateModel -> HTTP ${response.code} (${attemptMs} ms)")
+                lastOutcome = response
+
+                // Only continue to next fallback model on transient codes (429/502/503/504)
+                // or a search-tool unsupported 400 on the first model.
+                val shouldFallback = response.code in TRANSIENT_HTTP_CODES ||
+                    (includeSearch && isSearchToolOnlyHttpFailure(response.code, response.body))
+                if (!shouldFallback) break
             } catch (ce: CancellationException) {
                 if (ce !is TimeoutCancellationException) throw ce
                 currentCoroutineContext().ensureActive()
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                attemptTrail.add("$candidateModel -> TIMEOUT (${attemptMs} ms)")
                 lastThrown = ce
             } catch (t: Throwable) {
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName} (${attemptMs} ms)")
                 lastThrown = t
+                if (isNonTransientClientError(t)) break
             }
         }
 
-        val elapsed = SystemClock.elapsedRealtime() - startMs
+        logAttempts(attemptTrail)
+        val elapsed = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs)
         if (lastOutcome != null) {
-            return mapRestOutcome(lastOutcome, elapsed)
+            return mapRestOutcome(lastOutcome, elapsed, attemptTrail)
         }
         val err = lastThrown ?: IllegalStateException("تعذر الاتصال بخادم Gemini")
         val sanitized = UserErrorSanitizer.fromThrowable(err, AiProvider.GEMINI.displayNameAr, modelName)
@@ -381,17 +375,19 @@ class GeminiClient(
             topic = "تنبيه",
             elapsedMs = elapsed,
             isError = true,
-            technicalDetails = sanitized.technicalDetails,
+            technicalDetails = "${sanitized.technicalDetails}\nالمحاولات: ${attemptTrail.joinToString(" | ")}",
+            modelUsed = modelName,
         )
     }
 
-    private fun executeRestCall(
+    private fun executeRestStreamCall(
         payload: QueryPayload,
         promptText: String,
         apiKey: String,
         modelName: String,
         includeSearchTool: Boolean,
         thinkingMode: ThinkingMode,
+        onPartialText: ((String) -> Unit)?,
     ): RestOutcome {
         val parts = JSONArray()
         when (payload) {
@@ -430,30 +426,88 @@ class GeminiClient(
                         "thinkingConfig",
                         JSONObject().put("thinkingLevel", resolveThinkingLevelString(thinkingMode))
                     )
-                    put("maxOutputTokens", 1024)
+                    put("maxOutputTokens", MAX_OUTPUT_TOKENS)
                 }
             )
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse&key=$apiKey"
         val request = Request.Builder()
             .url(url)
             .post(body.toString().toRequestBody(AiResponseParser.JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json; charset=UTF-8")
+            .header("Accept", "text/event-stream")
             .header("Connection", "close")
             .build()
 
         httpClient.newCall(request).execute().use { response ->
-            return RestOutcome(
+            val respBody = response.body ?: return RestOutcome(
                 isSuccess = response.isSuccessful,
                 code = response.code,
-                body = response.body?.string().orEmpty(),
+                body = "",
+                modelUsed = modelName,
+            )
+            if (!response.isSuccessful) {
+                return RestOutcome(
+                    isSuccess = false,
+                    code = response.code,
+                    body = respBody.string(),
+                    modelUsed = modelName,
+                )
+            }
+
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            if (!contentType.contains("event-stream")) {
+                val rawJson = respBody.string()
+                val text = extractTextFromGeminiRest(rawJson)
+                if (onPartialText != null && text.isNotEmpty()) {
+                    val partial = AiResponseParser.extractPartialAnswer(text)
+                    if (partial.isNotEmpty()) onPartialText(partial)
+                }
+                return RestOutcome(
+                    isSuccess = true,
+                    code = response.code,
+                    body = text,
+                    modelUsed = modelName,
+                )
+            }
+
+            val fullText = StringBuilder()
+            var lastEmitted = ""
+            respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val trimmed = line?.trim().orEmpty()
+                    if (!trimmed.startsWith("data:")) continue
+                    val dataJson = trimmed.removePrefix("data:").trim()
+                    if (dataJson.isEmpty() || dataJson == "[DONE]") continue
+                    val chunkText = extractTextFromGeminiRest(dataJson)
+                    if (chunkText.isNotEmpty()) {
+                        fullText.append(chunkText)
+                        if (onPartialText != null) {
+                            val partial = AiResponseParser.extractPartialAnswer(fullText.toString())
+                            if (partial.isNotEmpty() && partial != lastEmitted) {
+                                lastEmitted = partial
+                                onPartialText(partial)
+                            }
+                        }
+                    }
+                }
+            }
+            return RestOutcome(
+                isSuccess = true,
+                code = response.code,
+                body = fullText.toString(),
                 modelUsed = modelName,
             )
         }
     }
 
-    private fun mapRestOutcome(outcome: RestOutcome, elapsedMs: Long): VoiceQueryResult {
+    private fun mapRestOutcome(
+        outcome: RestOutcome,
+        elapsedMs: Long,
+        attemptTrail: List<String>,
+    ): VoiceQueryResult {
         if (!outcome.isSuccess) {
             val sanitized = UserErrorSanitizer.fromHttpFailure(
                 code = outcome.code,
@@ -461,16 +515,25 @@ class GeminiClient(
                 providerLabel = AiProvider.GEMINI.displayNameAr,
                 modelName = outcome.modelUsed,
             )
+            val details = if (attemptTrail.isNotEmpty()) {
+                "${sanitized.technicalDetails}\nالمحاولات: ${attemptTrail.joinToString(" | ")}"
+            } else {
+                sanitized.technicalDetails
+            }
             return VoiceQueryResult(
                 answer = sanitized.userMessage,
                 topic = "تنبيه",
                 elapsedMs = elapsedMs,
                 isError = true,
-                technicalDetails = sanitized.technicalDetails,
+                technicalDetails = details,
+                modelUsed = outcome.modelUsed,
             )
         }
-        val text = extractTextFromGeminiRest(outcome.body)
-        return AiResponseParser.toVoiceQueryResult(text, elapsedMs)
+        return AiResponseParser.toVoiceQueryResult(
+            rawText = outcome.body,
+            elapsedMs = elapsedMs,
+            modelUsed = outcome.modelUsed,
+        )
     }
 
     private fun extractTextFromGeminiRest(responseJson: String): String {
@@ -485,7 +548,7 @@ class GeminiClient(
                     val part = parts.optJSONObject(i) ?: continue
                     if (part.optBoolean("thought", false)) continue
                     val partText = part.optString("text", "")
-                    if (partText.isNotBlank()) append(partText)
+                    if (partText.isNotEmpty()) append(partText)
                 }
             }
         } catch (_: Exception) {
@@ -493,12 +556,21 @@ class GeminiClient(
         }
     }
 
-    private fun isSearchToolFailure(e: Exception): Boolean {
+    private fun logAttempts(trail: List<String>) {
+        if (trail.isEmpty()) return
+        onAttemptLog?.invoke("Gemini: ${trail.joinToString(" | ")}")
+    }
+
+    private fun isSearchToolOnlyFailure(e: Exception): Boolean {
         val message = e.message.orEmpty().lowercase()
-        if ("app check" in message) return false
-        return e is FirebaseAIException ||
-            SEARCH_TOOL_FALLBACK_STATUS_REGEX.containsMatchIn(message) ||
-            SEARCH_TOOL_ERROR_PHRASES.any { it in message }
+        if ("app check" in message || isTransientAiFailure(e)) return false
+        return e is FirebaseAIException && SEARCH_TOOL_ERROR_PHRASES.any { it in message }
+    }
+
+    private fun isSearchToolOnlyHttpFailure(code: Int, responseBody: String): Boolean {
+        if (code != 400 && code != 404) return false
+        val lower = responseBody.lowercase()
+        return SEARCH_TOOL_ERROR_PHRASES.any { it in lower }
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -518,28 +590,20 @@ class GeminiClient(
 
     private fun isNonTransientClientError(t: Throwable): Boolean {
         val msg = t.message.orEmpty().lowercase()
-        return "401" in msg || "403" in msg || "api_key" in msg
-    }
-
-    private fun shouldRetryRestWithoutSearch(code: Int, responseBody: String): Boolean {
-        if (code in setOf(400, 403, 404, 429)) return true
-        val lower = responseBody.lowercase()
-        return SEARCH_TOOL_ERROR_PHRASES.any { it in lower }
+        return "401" in msg || "403" in msg || "api_key" in msg || "unknownhost" in msg
     }
 
     companion object {
         private const val TAG = "GeminiClient"
         private const val STABLE_FAST_BACKUP_MODEL = "gemini-3.8-flash"
-        private const val PRIMARY_TIMEOUT_MS = 28_000L
-        private const val FALLBACK_TIMEOUT_MS = 32_000L
+        private const val PRIMARY_TIMEOUT_MS = 12_000L
+        private const val FALLBACK_TIMEOUT_MS = 14_000L
+        private const val MAX_OUTPUT_TOKENS = 384
         private val TRANSIENT_HTTP_CODES = setOf(429, 502, 503, 504)
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|502|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403|404)\\b")
-        private val SEARCH_TOOL_FALLBACK_STATUS_REGEX = Regex("\\b(?:400|403|404|429)\\b")
         private val SEARCH_TOOL_ERROR_PHRASES = listOf(
-            "google_search", "googlesearch", "grounding", "search", "tool",
-            "unsupported", "not supported", "permission", "quota", "rate limit",
-            "resource exhausted", "resource_exhausted", "too many requests",
+            "google_search", "googlesearch", "grounding", "search tool", "tool not supported", "unsupported",
         )
         private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
             "unavailable", "overloaded", "high demand", "resource exhausted",
@@ -547,3 +611,4 @@ class GeminiClient(
         )
     }
 }
+

@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.os.SystemClock
 import com.example.data.WhisperSttClient
 import com.example.domain.model.AiProvider
 import com.example.domain.model.PreferencesSnapshot
@@ -62,7 +63,7 @@ class WhisperAndGeminiSttEngine(
                 payload = QueryPayload.Audio(audioBytes),
                 promptText = transcribePrompt,
                 config = transcribeConfig,
-                startMs = 0L,
+                startMs = SystemClock.elapsedRealtime(),
                 useCorrectionSchema = true,
             )
             if (res.isError || res.answer.isBlank()) {

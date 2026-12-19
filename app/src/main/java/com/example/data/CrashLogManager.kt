@@ -9,6 +9,7 @@ import java.util.Locale
 
 class CrashLogManager(context: Context) {
     private val crashFile = File(context.applicationContext.filesDir, CRASH_FILE_NAME)
+    private val attemptsFile = File(context.applicationContext.filesDir, ATTEMPTS_FILE_NAME)
 
     fun installUncaughtExceptionHandler() {
         synchronized(LOCK) {
@@ -31,15 +32,46 @@ class CrashLogManager(context: Context) {
         }
     }
 
+    fun recordModelAttempt(entry: String) {
+        val clean = entry.trim()
+        if (clean.isEmpty()) return
+        Log.i("IstraqModelLog", clean)
+        runCatching {
+            synchronized(LOCK) {
+                val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val line = "[$timestamp] $clean"
+                val existingLines = if (attemptsFile.exists()) {
+                    attemptsFile.readLines(Charsets.UTF_8)
+                } else {
+                    emptyList()
+                }
+                val updated = (existingLines + line).takeLast(MAX_ATTEMPT_LINES)
+                attemptsFile.writeText(updated.joinToString("\n").takeLast(MAX_ATTEMPTS_CHARS), Charsets.UTF_8)
+            }
+        }
+    }
+
     fun readCrashLog(): String {
         return runCatching {
-            if (crashFile.exists()) crashFile.readText(Charsets.UTF_8).trim() else ""
+            val crash = if (crashFile.exists()) crashFile.readText(Charsets.UTF_8).trim() else ""
+            val attempts = if (attemptsFile.exists()) attemptsFile.readText(Charsets.UTF_8).trim() else ""
+            buildString {
+                if (crash.isNotEmpty()) append(crash)
+                if (attempts.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n\n")
+                    append("─── سجل محاولات النماذج ───\n")
+                    append(attempts)
+                }
+            }.trim()
         }.getOrDefault("")
     }
 
     fun clearCrashLog() {
         runCatching {
-            if (crashFile.exists()) crashFile.delete()
+            synchronized(LOCK) {
+                if (crashFile.exists()) crashFile.delete()
+                if (attemptsFile.exists()) attemptsFile.delete()
+            }
         }
     }
 
@@ -58,10 +90,14 @@ class CrashLogManager(context: Context) {
 
     companion object {
         private const val CRASH_FILE_NAME = "last_crash.txt"
+        private const val ATTEMPTS_FILE_NAME = "model_attempts.txt"
         private const val MAX_CRASH_CHARS = 12_000
+        private const val MAX_ATTEMPTS_CHARS = 4_000
+        private const val MAX_ATTEMPT_LINES = 30
         private val LOCK = Any()
 
         @Volatile
         private var handlerInstalled = false
     }
 }
+

@@ -26,8 +26,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.usecase.ManageSessionContextUseCase
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -601,6 +601,48 @@ class OverlayController(
         card.translationY = 0f
     }
 
+    fun showStreamingPartial(
+        partialText: String,
+        topic: String = "جاري الإجابة...",
+    ) = runOnMain {
+        val clean = partialText.trim()
+        if (clean.isEmpty()) return@runOnMain
+        mainHandler.removeCallbacks(autoHideFlashRunnable)
+        pendingAccessibilityAction = null
+        currentIsError = false
+        ensureResultCard()
+        val card = resultCardView ?: return@runOnMain
+        applyObsidianCardStyle(card, borderColor = 0xFF24242A.toInt())
+
+        topicBadge?.apply {
+            text = "✦ $topic"
+            setTextColor(0xFFD4AF37.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0x1FD4AF37)
+            }
+        }
+        latencyText?.apply {
+            text = "..."
+            setTextColor(0xFF9E998E.toInt())
+        }
+        correctionBanner?.visibility = View.GONE
+        answerTextView?.apply {
+            text = clean
+            textSize = 24f
+            setTextColor(0xFFF6F2E9.toInt())
+        }
+        heardTextView?.visibility = View.GONE
+        alternativesScroll?.visibility = View.GONE
+        accessibilityCtaButton?.visibility = View.GONE
+        feedbackRow?.visibility = View.GONE
+        actionsRow?.visibility = View.GONE
+
+        card.visibility = View.VISIBLE
+        card.alpha = 1f
+        card.translationY = 0f
+    }
+
     fun showResult(
         answer: String,
         topic: String,
@@ -634,9 +676,13 @@ class OverlayController(
             }
         }
 
-        val seconds = String.format(Locale.US, "%.1f", elapsedMs / 1000.0)
+        val formattedLatency = if (isError && elapsedMs == 0L) {
+            ""
+        } else {
+            ElapsedTimeFormatter.formatSeconds(elapsedMs)
+        }
         latencyText?.apply {
-            text = "${seconds} ث"
+            text = formattedLatency
             setTextColor(0xFF9E998E.toInt())
         }
 

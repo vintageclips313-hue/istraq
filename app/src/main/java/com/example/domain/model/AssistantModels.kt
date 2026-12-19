@@ -1,5 +1,20 @@
 package com.example.domain.model
 
+import java.util.Locale
+
+object ElapsedTimeFormatter {
+    const val MAX_VALID_ELAPSED_MS = 300_000L
+
+    fun sanitizeElapsedMs(elapsedMs: Long): Long {
+        return if (elapsedMs in 0L..MAX_VALID_ELAPSED_MS) elapsedMs else -1L
+    }
+
+    fun formatSeconds(elapsedMs: Long, suffix: String = "ث"): String {
+        if (elapsedMs < 0L || elapsedMs > MAX_VALID_ELAPSED_MS) return "—"
+        return String.format(Locale.US, "%.1f %s", elapsedMs / 1000.0, suffix)
+    }
+}
+
 enum class AiProvider(
     val prefValue: String,
     val displayNameAr: String,
@@ -314,6 +329,7 @@ data class VoiceQueryResult(
     val elapsedMs: Long,
     val isError: Boolean,
     val technicalDetails: String = "",
+    val modelUsed: String = "",
 )
 
 sealed interface AssistantOverlayState {

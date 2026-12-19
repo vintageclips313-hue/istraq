@@ -16,6 +16,7 @@ import org.json.JSONObject
 
 class OpenAiCompatibleClient(
     private val httpClient: OkHttpClient,
+    private val onAttemptLog: ((String) -> Unit)? = null,
 ) : AiProviderClient {
 
     override suspend fun generate(
@@ -24,7 +25,10 @@ class OpenAiCompatibleClient(
         config: AiRequestConfig,
         startMs: Long,
         useCorrectionSchema: Boolean,
+        onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
+        val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
+        val attemptStart = SystemClock.elapsedRealtime()
         val provider = config.provider
         val baseUrl = if (provider == AiProvider.CUSTOM) config.customBaseUrl.trim() else provider.defaultBaseUrl
         val cleanBase = baseUrl.trimEnd('/')
@@ -32,10 +36,10 @@ class OpenAiCompatibleClient(
         val modelName = config.modelName.trim().ifEmpty { provider.defaultModel }
 
         if (cleanBase.isEmpty()) {
-            return VoiceQueryResult("يرجى إدخال Base URL للمزوّد المخصّص", "عام", elapsedMs = 0L, isError = true)
+            return VoiceQueryResult("يرجى إدخال Base URL للمزوّد المخصّص", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
         }
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM) {
-            return VoiceQueryResult("يرجى إدخال مفتاح API لـ ${provider.displayNameAr}", "عام", elapsedMs = 0L, isError = true)
+            return VoiceQueryResult("يرجى إدخال مفتاح API لـ ${provider.displayNameAr}", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
         }
 
         val messageContent: Any = when (payload) {
@@ -52,6 +56,7 @@ class OpenAiCompatibleClient(
             is QueryPayload.Text, is QueryPayload.Audio -> promptText
         }
 
+        val useStream = onPartialText != null
         val body = JSONObject().apply {
             put("model", modelName)
             put(
@@ -62,8 +67,9 @@ class OpenAiCompatibleClient(
                         .put("content", messageContent)
                 )
             )
-            put("temperature", 0.2)
-            put("max_tokens", 1024)
+            put("temperature", 0.1)
+            put("max_tokens", MAX_TOKENS)
+            if (useStream) put("stream", true)
         }
 
         val reqBuilder = Request.Builder()
@@ -71,6 +77,9 @@ class OpenAiCompatibleClient(
             .post(body.toString().toRequestBody(AiResponseParser.JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("Connection", "close")
+        if (useStream) {
+            reqBuilder.header("Accept", "text/event-stream")
+        }
         if (apiKey.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $apiKey")
         }
@@ -81,10 +90,12 @@ class OpenAiCompatibleClient(
 
         return try {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val elapsed = SystemClock.elapsedRealtime() - startMs
+                val respBody = resp.body
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
+                    val raw = respBody?.string().orEmpty()
                     Log.e(TAG, "${provider.displayNameAr} HTTP ${resp.code}: $raw")
+                    onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
                     val sanitized = UserErrorSanitizer.fromHttpFailure(
                         code = resp.code,
                         responseBody = raw,
@@ -94,17 +105,54 @@ class OpenAiCompatibleClient(
                     return VoiceQueryResult(
                         answer = sanitized.userMessage,
                         topic = "تنبيه",
-                        elapsedMs = elapsed,
+                        elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                            SystemClock.elapsedRealtime() - effectiveStartMs
+                        ),
                         isError = true,
                         technicalDetails = sanitized.technicalDetails,
+                        modelUsed = modelName,
                     )
                 }
-                val contentText = extractTextFromChat(raw)
-                AiResponseParser.toVoiceQueryResult(contentText, elapsed)
+
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val contentText = if (useStream && contentType.contains("event-stream") && respBody != null) {
+                    val buffer = StringBuilder()
+                    var lastEmitted = ""
+                    respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim().orEmpty()
+                            if (!trimmed.startsWith("data:")) continue
+                            val data = trimmed.removePrefix("data:").trim()
+                            if (data.isEmpty() || data == "[DONE]") continue
+                            val delta = extractDeltaFromChat(data)
+                            if (delta.isNotEmpty()) {
+                                buffer.append(delta)
+                                val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
+                                if (partial.isNotEmpty() && partial != lastEmitted) {
+                                    lastEmitted = partial
+                                    onPartialText?.invoke(partial)
+                                }
+                            }
+                        }
+                    }
+                    buffer.toString()
+                } else {
+                    val raw = respBody?.string().orEmpty()
+                    extractTextFromChat(raw)
+                }
+                val finalAttemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> OK (${finalAttemptMs} ms)")
+                val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                    SystemClock.elapsedRealtime() - effectiveStartMs
+                )
+                AiResponseParser.toVoiceQueryResult(contentText, elapsed, modelUsed = modelName)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+            onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
             Log.e(TAG, "${provider.displayNameAr} error", t)
             val sanitized = UserErrorSanitizer.fromThrowable(
                 t = t,
@@ -115,9 +163,12 @@ class OpenAiCompatibleClient(
             VoiceQueryResult(
                 answer = sanitized.userMessage,
                 topic = "تنبيه",
-                elapsedMs = SystemClock.elapsedRealtime() - startMs,
+                elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                    SystemClock.elapsedRealtime() - effectiveStartMs
+                ),
                 isError = true,
                 technicalDetails = sanitized.technicalDetails,
+                modelUsed = modelName,
             )
         }
     }
@@ -153,6 +204,17 @@ class OpenAiCompatibleClient(
         }
     }
 
+    private fun extractDeltaFromChat(chunkJson: String): String {
+        return try {
+            val root = JSONObject(chunkJson)
+            val choices = root.optJSONArray("choices") ?: return ""
+            if (choices.length() == 0) return ""
+            choices.optJSONObject(0)?.optJSONObject("delta")?.optString("content", "").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun extractTextFromChat(responseJson: String): String {
         return try {
             val root = JSONObject(responseJson)
@@ -166,5 +228,7 @@ class OpenAiCompatibleClient(
 
     companion object {
         private const val TAG = "OpenAiCompatClient"
+        private const val MAX_TOKENS = 384
     }
 }
+

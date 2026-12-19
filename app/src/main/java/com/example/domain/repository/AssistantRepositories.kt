@@ -109,18 +109,21 @@ interface VoiceAssistantGateway {
         audioBytes: ByteArray,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult
 
     suspend fun askFromText(
         spokenText: String,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult
 
     suspend fun askFromImage(
         imageBytes: ByteArray,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult
 
     suspend fun extractSpokenAnswerOnly(

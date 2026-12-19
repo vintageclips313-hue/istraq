@@ -328,7 +328,7 @@ fun KnowledgeMemorySheetContent(
                                 val rejectedList = ex.allRejected
                                 if (rejectedList.isNotEmpty()) {
                                     Text(
-                                        text = "المرفوض: ${rejectedList.joinToString(" / ")}",
+                                        text = "المرفوض: ${rejectedList.joinToString("، ")}",
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             textDecoration = TextDecoration.LineThrough
                                         ),

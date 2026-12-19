@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.AiProvider
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.ScreenCaptureMode
@@ -82,7 +83,6 @@ import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -799,7 +799,7 @@ private fun LargeHistorySection(
             Column(modifier = Modifier.fillMaxWidth()) {
                 history.forEachIndexed { index, item ->
                     val style = sessionContextUseCase.styleFor(item.topic)
-                    val seconds = String.format(Locale.US, "%.1f", item.elapsedMs / 1000.0)
+                    val formattedElapsed = ElapsedTimeFormatter.formatSeconds(item.elapsedMs)
 
                     Row(
                         modifier = Modifier
@@ -845,7 +845,7 @@ private fun LargeHistorySection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = "${seconds} ث",
+                                    text = formattedElapsed,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import com.example.domain.model.AiProvider
 import com.example.domain.model.ArabicLetterRuleMatcher
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.ThinkingMode
@@ -28,6 +29,7 @@ class GatewayRouter(
         audioBytes: ByteArray,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)?,
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         if (config.provider == AiProvider.GEMINI && config.voiceInputMode == VoiceInputMode.DIRECT_AUDIO) {
@@ -43,6 +45,7 @@ class GatewayRouter(
                 contextHint = contextHint,
                 config = config,
                 startMs = startMs,
+                onPartialAnswer = onPartialAnswer,
             )
         } else {
             val sttResult = sttEngine.transcribe(audioBytes, config)
@@ -53,7 +56,7 @@ class GatewayRouter(
                 return@withContext VoiceQueryResult(
                     answer = err,
                     topic = "عام",
-                    elapsedMs = (nowMs() - startMs).coerceAtLeast(0L),
+                    elapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(nowMs() - startMs),
                     isError = true,
                 )
             }
@@ -70,6 +73,7 @@ class GatewayRouter(
                 contextHint = contextHint,
                 config = enrichedConfig,
                 startMs = startMs,
+                onPartialAnswer = onPartialAnswer,
             )
             if (result.heard.isBlank() && transcript.isNotEmpty()) {
                 result.copy(heard = transcript)
@@ -83,6 +87,7 @@ class GatewayRouter(
         spokenText: String,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)?,
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         val cleanSpoken = spokenText.trim()
@@ -99,6 +104,7 @@ class GatewayRouter(
             contextHint = contextHint,
             config = enrichedConfig,
             startMs = startMs,
+            onPartialAnswer = onPartialAnswer,
         )
         if (result.heard.isBlank() && cleanSpoken.isNotEmpty()) {
             result.copy(heard = cleanSpoken)
@@ -111,6 +117,7 @@ class GatewayRouter(
         imageBytes: ByteArray,
         contextHint: String,
         config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)?,
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         val prompt = buildQuestionPrompt(
@@ -125,6 +132,7 @@ class GatewayRouter(
             contextHint = contextHint,
             config = config,
             startMs = startMs,
+            onPartialAnswer = onPartialAnswer,
         )
     }
 
@@ -142,20 +150,21 @@ class GatewayRouter(
                 if (heardQuestion.isNotBlank()) appendLine("السؤال الأصلي: $heardQuestion")
                 append("استخرج الجواب النهائي المنطوق بدقة بصيغة JSON: {\"answer\":\"الإجابة الصحيحة فقط\"}")
             }
-            geminiClient.generate(
+            val res = geminiClient.generate(
                 payload = QueryPayload.Audio(audioBytes),
                 promptText = prompt,
                 config = config.copy(useGoogleSearch = false, thinkingMode = ThinkingMode.FAST),
                 startMs = startMs,
                 useCorrectionSchema = true,
             )
+            sanitizeResult(res, startMs)
         } else {
             val sttResult = sttEngine.transcribe(
                 audioBytes = audioBytes,
                 config = config,
                 vocabularyHint = "$topic، $heardQuestion",
             )
-            val elapsed = (nowMs() - startMs).coerceAtLeast(0L)
+            val elapsed = ElapsedTimeFormatter.sanitizeElapsedMs(nowMs() - startMs)
             val answer = sttResult.getOrNull()?.trim().orEmpty()
             if (answer.isEmpty()) {
                 val err = sttResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
@@ -241,20 +250,34 @@ class GatewayRouter(
         )
     }
 
+    private fun sanitizeResult(res: VoiceQueryResult, startMs: Long): VoiceQueryResult {
+        val candidateElapsed = if (res.elapsedMs in 0L..ElapsedTimeFormatter.MAX_VALID_ELAPSED_MS) {
+            res.elapsedMs
+        } else {
+            nowMs() - startMs
+        }
+        return res.copy(elapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(candidateElapsed))
+    }
+
     private suspend fun executeWithValidation(
         payload: QueryPayload,
         prompt: String,
         contextHint: String,
         config: AiRequestConfig,
         startMs: Long,
+        onPartialAnswer: ((String) -> Unit)?,
     ): VoiceQueryResult {
         val client = clientFor(config.provider)
-        val initial = client.generate(
-            payload = payload,
-            promptText = prompt,
-            config = config,
+        val initial = sanitizeResult(
+            client.generate(
+                payload = payload,
+                promptText = prompt,
+                config = config,
+                startMs = startMs,
+                useCorrectionSchema = false,
+                onPartialText = onPartialAnswer,
+            ),
             startMs = startMs,
-            useCorrectionSchema = false,
         )
         if (initial.isError) return initial
 
@@ -272,21 +295,23 @@ class GatewayRouter(
 
         val retryPrompt = buildString {
             appendLine(prompt)
-            appendLine()
-            appendLine("[تصحيح إلزامي للقيد الحرفي]:")
-            appendLine("- إجابتك السابقة (${blendedInitial.answer}) خالفت الشرط الحرفي: ${validation.reason}")
+            appendLine("[تصحيح حرفي]: إجابتك السابقة (${blendedInitial.answer}) خالفت الشرط: ${validation.reason}")
             if (config.lexiconCandidates.isNotEmpty()) {
-                appendLine("- راجع مرشحات المعجم المحلي أولاً: ${config.lexiconCandidates.joinToString(" / ")}")
+                appendLine("مرشحات المعجم: ${config.lexiconCandidates.take(5).joinToString("، ")}")
             }
-            append("- أعد الفحص الحرفي بدقة في حقل \"check\" وأرجع JSON نهائياً يحقق الشرط 100%.")
+            append("أرجع JSON نهائياً يحقق الشرط مع فصل الكلمات المتعددة بفاصلة (، ).")
         }
 
-        val retried = client.generate(
-            payload = payload,
-            promptText = retryPrompt,
-            config = config,
+        val retried = sanitizeResult(
+            client.generate(
+                payload = payload,
+                promptText = retryPrompt,
+                config = config,
+                startMs = startMs,
+                useCorrectionSchema = false,
+                onPartialText = onPartialAnswer,
+            ),
             startMs = startMs,
-            useCorrectionSchema = false,
         )
         if (retried.isError) return blendedInitial
 
@@ -331,55 +356,40 @@ class GatewayRouter(
         spokenText: String?,
         isVision: Boolean,
     ): String = buildString {
-        appendLine("أنت «استراق»، مساعد عربي ذكي فائق الدقة للمسابقات الثقافية والألغاز اللغوية والأسئلة السريعة.")
+        appendLine("أنت «استراق». أجب بأقصر جواب مباشر ومحدد فقط دون شرح أو مقدمات.")
         if (isVision) {
-            appendLine("- حلّل الصورة المرفقة بدقة واقرأ السؤال الأساسي فقط متجاهلاً العناصر الزخرفية.")
+            appendLine("اقرأ السؤال الأساسي في الصورة فقط.")
         } else if (!spokenText.isNullOrBlank()) {
-            appendLine("- النص المُفرّغ من المستخدم: \"$spokenText\"")
-            appendLine("- صحّح أولاً أي أخطاء سمعية شائعة (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) وحوّل اللهجات (العراقية، الخليجية، الشامية، المصرية) إلى معناها الفصيح الدقيق قبل استنتاج الإجابة.")
+            appendLine("السؤال: \"$spokenText\"")
+            appendLine("صحّح الأخطاء السمعية (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) واللهجات العربية قبل الإجابة.")
         } else {
-            appendLine("- استمع للتسجيل الصوتي بدقة وميّز الحروف العربية المتقاربة صوتياً (س/ص، ت/ط، د/ض، ذ/ظ، ق/ك، ح/ه، ث/س) مع تحويل اللهجات (العراقية، الخليجية، الشامية، المصرية) إلى الفصحى قبل الإجابة.")
+            appendLine("استمع وميّز الحروف المتقاربة صوتياً واللهجات العربية قبل الإجابة.")
         }
 
         if (contextHint.isNotBlank()) {
-            appendLine()
-            appendLine("[السياق والذاكرة]:")
-            appendLine(contextHint.trim())
+            appendLine("[سياق]: ${contextHint.trim()}")
         }
 
         if (config.activeTopicRuleText.isNotBlank() || config.activeTopicLetterRule.isNotBlank()) {
-            appendLine()
-            appendLine("[قاعدة التصنيف النشط]: ${config.activeTopicRuleText} (${config.activeTopicLetterRule})".trim())
+            appendLine("[قاعدة]: ${config.activeTopicRuleText} (${config.activeTopicLetterRule})".trim())
         }
 
         if (config.lexiconCandidates.isNotEmpty() || config.lexiconDefinitions.isNotEmpty() || config.lexiconCollocations.isNotEmpty()) {
-            appendLine()
-            appendLine("[بيانات المعجم العربي المحلي — أولوية عالية]:")
+            appendLine("[معجم محلي]:")
             if (config.lexiconCandidates.isNotEmpty()) {
-                appendLine("- كلمات مرشحة مطابقة للقيد من المعجم المحلي: ${config.lexiconCandidates.joinToString(" ، ")}")
-                appendLine("  اختر أدق كلمة عربية فصيحة وشائعة تطابق المعنى في \"answer\" وضع أنسب الكلمات المتبقية في \"alternatives\".")
+                appendLine("- مرشحات: ${config.lexiconCandidates.take(5).joinToString("، ")}")
             }
-            if (config.lexiconDefinitions.isNotEmpty()) {
-                appendLine("- تعريفات ومعانٍ مطابقة:")
-                config.lexiconDefinitions.forEach { appendLine("  • $it") }
-            }
-            if (config.lexiconCollocations.isNotEmpty()) {
-                appendLine("- تلازمات وتراكيب معجمية قريبة:")
-                config.lexiconCollocations.forEach { appendLine("  • $it") }
-            }
+            config.lexiconDefinitions.take(3).forEach { appendLine("- $it") }
+            config.lexiconCollocations.take(2).forEach { appendLine("- $it") }
         }
 
-        appendLine()
-        appendLine("[منهجية التحقق في حقل check]:")
-        appendLine("1) فرّغ السؤال بدقة في \"heard\"؛ وإذا اشتبهت في كلمة مسموعة خطأً فأشر للتصحيح السياقي داخل \"check\".")
-        appendLine("2) اعتمد التحليل الصرفي والجذري (الجذر والوزن وعدد الحروف) والمفاضلة بالشيوع والدقة اللغوية.")
         if (config.useGoogleSearch && config.provider.supportsWebSearch) {
-            appendLine("3) عند استخدام بحث Google للتحقق من المعاني والألفاظ العربية، استند إلى المعاجم العربية الموثوقة (لسان العرب، القاموس المحيط، المعجم الوسيط، معجم المعاني).")
+            appendLine("تحقّق معجمياً من المعاجم العربية الموثوقة عند الحاجة.")
         }
-        appendLine()
-        appendLine("[التنسيق الإلزامي للإجابة]:")
-        appendLine("- في \"topic\": اكتب المجال الفعلي للسؤال؛ وإن خرج السؤال عن مجال الدليل المخصّص فأجب في المجال الجديد واكتب اسمه مباشرة (مثل: شعر، تاريخ، علوم، لغة).")
-        appendLine("- في \"answer\": اكتب الإجابة النهائية المختصرة فقط (كلمة، مصطلح، أو زوج مفصول بـ / في ألغاز الكلمات) دون مقدمات أو شرح أو نقطة ختامية.")
-        append("أرجع كائن JSON فقط بهذا الشكل: {\"heard\":\"...\",\"topic\":\"...\",\"check\":\"...\",\"answer\":\"...\",\"alternatives\":[\"...\",\"...\"]}")
+
+        appendLine("قواعد الإخراج:")
+        appendLine("- \"answer\": أقصر جواب مباشر فقط دون شرح أو مقدمات، فصل الكلمات المتعددة بفاصلة (، ) وليس (/)، أرقام إنجليزية (0-9) فقط.")
+        appendLine("- \"topic\": المجال الفعلي للسؤال؛ وإن خرج عن الدليل اكتب المجال الجديد مباشرة.")
+        append("أرجع JSON فقط: {\"heard\":\"...\",\"topic\":\"...\",\"check\":\"...\",\"answer\":\"...\",\"alternatives\":[]}")
     }
 }

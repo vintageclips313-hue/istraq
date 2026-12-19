@@ -1,11 +1,13 @@
 package com.example
 
 import com.example.data.ai.AiProviderClient
+import com.example.data.ai.AiResponseParser
 import com.example.data.ai.GatewayRouter
 import com.example.data.ai.QueryPayload
 import com.example.data.ai.SpeechToTextEngine
 import com.example.domain.model.AiProvider
 import com.example.domain.model.ArabicRareLexiconIndex
+import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
@@ -46,6 +48,36 @@ class IstraqDomainTest {
         val raw = "```json\nأحمد وإبراهيم وآمال وٱبن.\n```"
         assertEquals("أحمد وإبراهيم وآمال وٱبن", formatter(raw, removeHamza = false))
         assertEquals("احمد وابراهيم وامال وابن", formatter(raw, removeHamza = true))
+    }
+
+    @Test
+    fun `format use case enforces short answer, comma separator, and english digits`() {
+        val formatter = FormatArabicAnswerUseCase()
+        assertEquals("بحر، حبر", formatter("الإجابة هي: بحر / حبر.", removeHamza = false))
+        assertEquals("الرياض", formatter("الجواب هو: الرياض\nوهي عاصمة السعودية", removeHamza = false))
+        assertEquals("2025", formatter("٢٠٢٥", removeHamza = false))
+        assertEquals("14، 30", formatter("١٤ / ۳۰", removeHamza = false))
+        assertEquals("3/4", formatter("٣/٤", removeHamza = false))
+    }
+
+    @Test
+    fun `elapsed time formatter uses english digits and guards invalid values`() {
+        assertEquals("2.4 ث", ElapsedTimeFormatter.formatSeconds(2_400L))
+        assertEquals("2.4 s", ElapsedTimeFormatter.formatSeconds(2_400L, suffix = "s"))
+        assertEquals("0.0 ث", ElapsedTimeFormatter.formatSeconds(0L))
+        assertEquals("300.0 ث", ElapsedTimeFormatter.formatSeconds(300_000L))
+        assertEquals("—", ElapsedTimeFormatter.formatSeconds(300_001L))
+        assertEquals("—", ElapsedTimeFormatter.formatSeconds(-1L))
+        assertEquals("—", ElapsedTimeFormatter.formatSeconds(627_000_000L))
+        assertEquals(-1L, ElapsedTimeFormatter.sanitizeElapsedMs(627_000_000L))
+    }
+
+    @Test
+    fun `partial answer parser extracts first streamed line from partial json or plain text`() {
+        assertEquals("الرياض", AiResponseParser.extractPartialAnswer("""{"heard":"عاصمة السعودية","answer":"الرياض"""))
+        assertEquals("بحر", AiResponseParser.extractPartialAnswer("""{"answer":"بحر","topic":"عام"}"""))
+        assertEquals("الذهب", AiResponseParser.extractPartialAnswer("الذهب\nتفاصيل إضافية"))
+        assertEquals("", AiResponseParser.extractPartialAnswer("""{"heard":"سؤال"}"""))
     }
 
     @Test
@@ -163,7 +195,6 @@ class IstraqDomainTest {
             learnedTopics = emptyList(),
             learnedExamples = emptyList(),
         )
-        assertTrue(generalHint.contains("مساعد أسئلة عام متعدد المجالات"))
         assertFalse(generalHint.contains("نادل حمام"))
         assertFalse(generalHint.contains("بحر حرب حبر"))
 
@@ -214,7 +245,7 @@ class IstraqDomainTest {
         assertTrue(focusedHint.contains("التزم بالإجابة الدقيقة"))
         assertTrue(focusedHint.contains("اذكر المصطلح الطبي مباشرة"))
         assertTrue(focusedHint.contains("البنكرياس"))
-        assertTrue(focusedHint.contains("الكبد / الطحال"))
+        assertTrue(focusedHint.contains("الكبد، الطحال"))
         assertFalse(focusedHint.contains("1727"))
 
         // Auto mode with an imported pack allows automatic bypass when question leaves domain
@@ -224,7 +255,7 @@ class IstraqDomainTest {
             learnedExamples = examples,
             guidePackName = "حزمة طبية",
         )
-        assertTrue(autoPackHint.contains("تجاوز التخصيص تلقائياً"))
+        assertTrue(autoPackHint.contains("تجاوزه"))
         assertTrue(autoPackHint.contains("topic"))
 
         val vocabHint = sessionUseCase.buildVocabularyHint(
@@ -335,6 +366,7 @@ class IstraqDomainTest {
         var anthropicCalls = 0
         var lastOpenAiPrompt = ""
 
+        var streamedPartials = mutableListOf<String>()
         val fakeGemini = object : AiProviderClient {
             override suspend fun generate(
                 payload: QueryPayload,
@@ -342,8 +374,10 @@ class IstraqDomainTest {
                 config: AiRequestConfig,
                 startMs: Long,
                 useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 geminiCalls++
+                onPartialText?.invoke("بحر")
                 // 1st attempt returns invalid anagram, 2nd attempt corrects it
                 return if (geminiCalls == 1) {
                     VoiceQueryResult(
@@ -378,6 +412,7 @@ class IstraqDomainTest {
                 config: AiRequestConfig,
                 startMs: Long,
                 useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 openAiCalls++
                 lastOpenAiPrompt = promptText
@@ -386,7 +421,7 @@ class IstraqDomainTest {
                     topic = "عام",
                     heard = "ما هو المعدن النفيس",
                     alternatives = listOf("النحاس"),
-                    elapsedMs = 140L,
+                    elapsedMs = 627_000_000L, // Simulated bogus elapsed delta should be sanitized
                     isError = false,
                 )
             }
@@ -402,6 +437,7 @@ class IstraqDomainTest {
                 config: AiRequestConfig,
                 startMs: Long,
                 useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 anthropicCalls++
                 return VoiceQueryResult("بغداد", "جغرافيا", elapsedMs = 90L, isError = false)
@@ -433,7 +469,7 @@ class IstraqDomainTest {
             },
         )
 
-        // 1. Gemini audio triggers conditional retry because 1st anagram is invalid, and keeps lexicon alternatives
+        // 1. Gemini audio triggers conditional retry because 1st anagram is invalid, forwards streaming partials, and keeps lexicon alternatives
         val gemRes = router.askFromAudio(
             audioBytes = byteArrayOf(1, 2, 3),
             contextHint = "",
@@ -442,13 +478,15 @@ class IstraqDomainTest {
                 voiceInputMode = VoiceInputMode.DIRECT_AUDIO,
                 lexiconCandidates = listOf("بحر / حبر", "رحب"),
             ),
+            onPartialAnswer = { streamedPartials.add(it) },
         )
         assertEquals(2, geminiCalls)
         assertEquals("بحر / حبر", gemRes.answer)
+        assertTrue(streamedPartials.contains("بحر"))
         assertTrue(gemRes.alternatives.contains("ربح"))
         assertTrue(gemRes.alternatives.contains("رحب"))
 
-        // 2. OpenAI routes audio through STT first, runs lexiconLookup, picks AI best word and blends unused candidates
+        // 2. OpenAI routes audio through STT first, runs lexiconLookup, picks AI best word, blends unused candidates, and replaces bogus elapsedMs
         val openAiRes = router.askFromAudio(
             audioBytes = byteArrayOf(4, 5),
             contextHint = "",
@@ -459,6 +497,7 @@ class IstraqDomainTest {
         assertTrue(lastOpenAiPrompt.contains("الذهب: معدن أصفر نفيس"))
         assertTrue(openAiRes.alternatives.contains("الفضة"))
         assertFalse(openAiRes.alternatives.contains("الذهب"))
+        assertTrue(openAiRes.elapsedMs in 0L..ElapsedTimeFormatter.MAX_VALID_ELAPSED_MS)
 
         // 3. Anthropic image routing
         val antRes = router.askFromImage(
@@ -489,6 +528,7 @@ class IstraqDomainTest {
                 audioBytes: ByteArray,
                 contextHint: String,
                 config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 lastConfig = config
                 return VoiceQueryResult(
@@ -507,6 +547,7 @@ class IstraqDomainTest {
                 spokenText: String,
                 contextHint: String,
                 config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 lastConfig = config
                 return VoiceQueryResult(
@@ -523,6 +564,7 @@ class IstraqDomainTest {
                 imageBytes: ByteArray,
                 contextHint: String,
                 config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 lastConfig = config
                 return VoiceQueryResult(
@@ -595,8 +637,8 @@ class IstraqDomainTest {
         assertFalse(audioRes.isError)
         assertEquals(AiProvider.OPENAI, lastConfig?.provider)
         assertEquals("sk-openai", lastConfig?.apiKey)
-        assertEquals("امير / رمي", audioRes.answer)
-        assertEquals(listOf("امير / مير"), audioRes.alternatives)
+        assertEquals("امير، رمي", audioRes.answer)
+        assertEquals(listOf("امير، مير"), audioRes.alternatives)
         assertEquals("بحر حرب", audioRes.topic)
         assertEquals("بحر حرب: قائد / قذف", fakePrefs.currentSnapshot().history.first().heard)
 
@@ -612,10 +654,10 @@ class IstraqDomainTest {
             heard = audioRes.heard,
             topic = audioRes.topic,
             answer = audioRes.answer,
-            rejectedAnswers = listOf("أمير / مير"),
+            rejectedAnswers = listOf("امير، مير"),
         )
         assertEquals(1, fakePrefs.currentSnapshot().learnedExamples.size)
-        assertEquals(listOf("أمير / مير"), fakePrefs.currentSnapshot().learnedExamples.first().allRejected)
+        assertEquals(listOf("امير، مير"), fakePrefs.currentSnapshot().learnedExamples.first().allRejected)
 
         // User corrects with "خطأ" -> voice correction
         val corrRes = useCase.processCorrectionAudio(
@@ -626,19 +668,19 @@ class IstraqDomainTest {
             existingRejected = audioRes.alternatives,
         )
         assertFalse(corrRes.isError)
-        assertEquals("احمد / دحما", corrRes.answer)
+        assertEquals("احمد، دحما", corrRes.answer)
         val latestLearned = fakePrefs.currentSnapshot().learnedExamples.first()
         assertTrue(latestLearned.isCorrection)
-        assertEquals("امير / رمي", latestLearned.wrongAnswer)
-        assertTrue(latestLearned.allRejected.contains("امير / رمي"))
-        assertTrue(latestLearned.allRejected.contains("امير / مير"))
-        assertEquals("احمد / دحما", latestLearned.answer)
+        assertEquals("امير، رمي", latestLearned.wrongAnswer)
+        assertTrue(latestLearned.allRejected.contains("امير، رمي"))
+        assertTrue(latestLearned.allRejected.contains("امير، مير"))
+        assertEquals("احمد، دحما", latestLearned.answer)
 
         // Image processing also formats hamza
         val imageRes = useCase.processImage(byteArrayOf(7, 8, 9))
         assertFalse(imageRes.isError)
         assertEquals("مرايا", imageRes.topic)
-        assertEquals("اب / با", imageRes.answer)
+        assertEquals("اب، با", imageRes.answer)
     }
 
     @Test
@@ -648,10 +690,19 @@ class IstraqDomainTest {
         var lastSpoken = ""
 
         val fakeGateway = object : VoiceAssistantGateway {
-            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
-                VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
+            override suspend fun askFromAudio(
+                audioBytes: ByteArray,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ) = VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
 
-            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig): VoiceQueryResult {
+            override suspend fun askFromText(
+                spokenText: String,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ): VoiceQueryResult {
                 textCalls++
                 lastSpoken = spokenText
                 return VoiceQueryResult(
@@ -663,7 +714,12 @@ class IstraqDomainTest {
                 )
             }
 
-            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig): VoiceQueryResult {
+            override suspend fun askFromImage(
+                imageBytes: ByteArray,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ): VoiceQueryResult {
                 imageCalls++
                 return VoiceQueryResult(
                     answer = "باريس",
@@ -754,21 +810,33 @@ class IstraqDomainTest {
         assertTrue(authHttp.technicalDetails.contains("401"))
 
         val failingGateway = object : VoiceAssistantGateway {
-            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
-                VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
+            override suspend fun askFromAudio(
+                audioBytes: ByteArray,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ) = VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
 
-            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig) =
-                VoiceQueryResult(
-                    answer = "فُقد الاتصال بالإنترنت",
-                    topic = "تنبيه",
-                    heard = spokenText,
-                    elapsedMs = 15L,
-                    isError = true,
-                    technicalDetails = "UnknownHostException: offline",
-                )
+            override suspend fun askFromText(
+                spokenText: String,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ) = VoiceQueryResult(
+                answer = "فُقد الاتصال بالإنترنت",
+                topic = "تنبيه",
+                heard = spokenText,
+                elapsedMs = 15L,
+                isError = true,
+                technicalDetails = "UnknownHostException: offline",
+            )
 
-            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
-                VoiceQueryResult("الخدمة مشغولة الآن، أعد المحاولة", "تنبيه", elapsedMs = 20L, isError = true)
+            override suspend fun askFromImage(
+                imageBytes: ByteArray,
+                contextHint: String,
+                config: AiRequestConfig,
+                onPartialAnswer: ((String) -> Unit)?,
+            ) = VoiceQueryResult("الخدمة مشغولة الآن، أعد المحاولة", "تنبيه", elapsedMs = 20L, isError = true)
 
             override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
                 VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)

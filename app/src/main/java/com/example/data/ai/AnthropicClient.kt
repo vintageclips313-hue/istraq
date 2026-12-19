@@ -15,6 +15,7 @@ import org.json.JSONObject
 
 class AnthropicClient(
     private val httpClient: OkHttpClient,
+    private val onAttemptLog: ((String) -> Unit)? = null,
 ) : AiProviderClient {
 
     override suspend fun generate(
@@ -23,11 +24,14 @@ class AnthropicClient(
         config: AiRequestConfig,
         startMs: Long,
         useCorrectionSchema: Boolean,
+        onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
+        val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
+        val attemptStart = SystemClock.elapsedRealtime()
         val apiKey = config.apiKey.trim()
         val modelName = config.modelName.trim().ifEmpty { AiProvider.ANTHROPIC.defaultModel }
         if (apiKey.isEmpty()) {
-            return VoiceQueryResult("يرجى إدخال مفتاح Anthropic API", "عام", elapsedMs = 0L, isError = true)
+            return VoiceQueryResult("يرجى إدخال مفتاح Anthropic API", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
         }
 
         val contentArr = JSONArray()
@@ -46,27 +50,31 @@ class AnthropicClient(
         }
         contentArr.put(JSONObject().put("type", "text").put("text", promptText))
 
+        val useStream = onPartialText != null
         val body = JSONObject().apply {
             put("model", modelName)
-            put("max_tokens", 1024)
+            put("max_tokens", MAX_TOKENS)
+            if (useStream) put("stream", true)
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentArr)))
         }
 
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("https://api.anthropic.com/v1/messages")
             .post(body.toString().toRequestBody(AiResponseParser.JSON_MEDIA_TYPE))
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("Connection", "close")
-            .build()
+        if (useStream) reqBuilder.header("Accept", "text/event-stream")
 
         return try {
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val elapsed = SystemClock.elapsedRealtime() - startMs
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val respBody = resp.body
+                val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
+                    val raw = respBody?.string().orEmpty()
                     Log.e(TAG, "Anthropic HTTP ${resp.code}: $raw")
+                    onAttemptLog?.invoke("Anthropic: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
                     val sanitized = com.example.domain.model.UserErrorSanitizer.fromHttpFailure(
                         code = resp.code,
                         responseBody = raw,
@@ -76,17 +84,53 @@ class AnthropicClient(
                     return VoiceQueryResult(
                         answer = sanitized.userMessage,
                         topic = "تنبيه",
-                        elapsedMs = elapsed,
+                        elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                            SystemClock.elapsedRealtime() - effectiveStartMs
+                        ),
                         isError = true,
                         technicalDetails = sanitized.technicalDetails,
+                        modelUsed = modelName,
                     )
                 }
-                val text = extractTextFromAnthropic(raw)
-                AiResponseParser.toVoiceQueryResult(text, elapsed)
+
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val text = if (useStream && contentType.contains("event-stream") && respBody != null) {
+                    val buffer = StringBuilder()
+                    var lastEmitted = ""
+                    respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim().orEmpty()
+                            if (!trimmed.startsWith("data:")) continue
+                            val data = trimmed.removePrefix("data:").trim()
+                            if (data.isEmpty()) continue
+                            val delta = extractDeltaFromAnthropic(data)
+                            if (delta.isNotEmpty()) {
+                                buffer.append(delta)
+                                val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
+                                if (partial.isNotEmpty() && partial != lastEmitted) {
+                                    lastEmitted = partial
+                                    onPartialText?.invoke(partial)
+                                }
+                            }
+                        }
+                    }
+                    buffer.toString()
+                } else {
+                    extractTextFromAnthropic(respBody?.string().orEmpty())
+                }
+                val finalAttemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+                onAttemptLog?.invoke("Anthropic: $modelName -> OK (${finalAttemptMs} ms)")
+                val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                    SystemClock.elapsedRealtime() - effectiveStartMs
+                )
+                AiResponseParser.toVoiceQueryResult(text, elapsed, modelUsed = modelName)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
+            onAttemptLog?.invoke("Anthropic: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
             Log.e(TAG, "Anthropic error", t)
             val sanitized = com.example.domain.model.UserErrorSanitizer.fromThrowable(
                 t = t,
@@ -97,9 +141,12 @@ class AnthropicClient(
             VoiceQueryResult(
                 answer = sanitized.userMessage,
                 topic = "تنبيه",
-                elapsedMs = SystemClock.elapsedRealtime() - startMs,
+                elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                    SystemClock.elapsedRealtime() - effectiveStartMs
+                ),
                 isError = true,
                 technicalDetails = sanitized.technicalDetails,
+                modelUsed = modelName,
             )
         }
     }
@@ -109,6 +156,16 @@ class AnthropicClient(
         apiKey: String,
         customBaseUrl: String,
     ): Result<List<String>> = Result.success(provider.suggestedModels)
+
+    private fun extractDeltaFromAnthropic(chunkJson: String): String {
+        return try {
+            val root = JSONObject(chunkJson)
+            if (root.optString("type") != "content_block_delta") return ""
+            root.optJSONObject("delta")?.optString("text", "").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     private fun extractTextFromAnthropic(responseJson: String): String {
         return try {
@@ -129,5 +186,7 @@ class AnthropicClient(
 
     companion object {
         private const val TAG = "AnthropicClient"
+        private const val MAX_TOKENS = 384
     }
 }
+
