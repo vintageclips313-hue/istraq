@@ -1,11 +1,15 @@
 package com.example
 
+import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
+import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,11 +38,22 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `arabic letter validator verifies 12 puzzle letter constraints`() {
+    fun `arabic letter validator applies conditionally only to matching letter rules`() {
         val validator = ArabicLetterValidator()
 
-        // بحر حرب: two anagrams
-        assertTrue(validator.validate("بحر حرب", "جمر / مرج").isValid)
+        // General / non-letter domains MUST skip validation (applied = false, isValid = true)
+        val generalResult = validator.validate(topic = "معلومات عامة", answer = "الرياض عاصمة السعودية")
+        assertTrue(generalResult.isValid)
+        assertFalse(generalResult.applied)
+
+        val medicalResult = validator.validate(topic = "طب وعلوم", answer = "الهيموغلوبين")
+        assertTrue(medicalResult.isValid)
+        assertFalse(medicalResult.applied)
+
+        // بحر حرب / anagram-2: strict anagram
+        val anagramOk = validator.validate("بحر حرب", "جمر / مرج")
+        assertTrue(anagramOk.applied)
+        assertTrue(anagramOk.isValid)
         assertFalse(validator.validate("بحر حرب", "جمر / باب").isValid)
         assertFalse(validator.validate("بحر حرب", "جمر / جمر").isValid)
 
@@ -45,11 +61,9 @@ class IstraqDomainTest {
         assertTrue(validator.validate("بحر حرب حبر", "بَحْر / حَرْب / حِبْر").isValid)
         assertFalse(validator.validate("بحر حرب حبر", "بحر / حرب").isValid)
 
-        // بحر حب: exact one letter deleted
+        // بحر حب / تنقيص حرف: exact one letter deleted
         assertTrue(validator.validate("بحر حب", "بحر / حب").isValid)
         assertFalse(validator.validate("بحر حب", "سماء / ارض").isValid)
-
-        // تنقيص حرف: exact one letter deleted when pair returned
         assertTrue(validator.validate("تنقيص حرف", "سالم / سلم").isValid)
         assertFalse(validator.validate("تنقيص حرف", "مضمار / مر").isValid)
 
@@ -58,13 +72,23 @@ class IstraqDomainTest {
         assertFalse(validator.validate("تغيير حرف", "قلم / بلد").isValid)
 
         // تشابك: interleaved two intermediate words from check field
-        assertTrue(validator.validate("تشابك", "بنحور", checkField = "بحر + نور").isValid)
+        assertTrue(validator.validate("تشابك", "بنحورر", checkField = "بحر + نور").isValid)
         assertFalse(validator.validate("تشابك", "مضمار", checkField = "بحر + نور").isValid)
+
+        // Explicit letterRule in custom JSON topic also triggers validation
+        val customAnagram = validator.validate(
+            topic = "جناس مخصص",
+            answer = "بيت / تيب",
+            explicitRuleKey = "anagram_2",
+        )
+        assertTrue(customAnagram.applied)
+        assertTrue(customAnagram.isValid)
     }
 
     @Test
-    fun `import question guide keeps all patterns without truncation`() {
+    fun `import question guide parses custom packs and preserves system instruction and rules`() {
         val importer = ImportQuestionGuideUseCase()
+
         val textGuide = """
             بحر حرب: نمط 1، نمط 2، نمط 3، نمط 4، نمط 5، نمط 6، نمط 7، نمط 8، نمط 9، نمط 10
             تحدي الأرقام | كم عدد، متى حدث
@@ -74,23 +98,118 @@ class IstraqDomainTest {
         assertEquals("بحر حرب", parsedText[0].name)
         assertEquals(10, parsedText[0].patterns.size)
 
-        val jsonGuide = """[{"name":"أمثال شعبية","patterns":["أكمل المثل","ما المقصود بالمثل"]}]"""
-        val parsedJson = importer.parse(jsonGuide)
-        assertEquals(1, parsedJson.size)
-        assertEquals("أمثال شعبية", parsedJson[0].name)
-        assertTrue(parsedJson[0].patterns.contains("أكمل المثل"))
+        val customPackJson = """
+            {
+              "packName": "مسابقات ثقافية وعلوم",
+              "systemInstruction": "أجب باختصار علمي دقيق دون مقدمات.",
+              "topics": [
+                {
+                  "name": "اختبار طبي",
+                  "rule": "اذكر المصطلح العلمي فقط",
+                  "answerFormat": "كلمة واحدة أو مصطلح",
+                  "patterns": ["ما اسم المرض", "أي عضو يفرز"]
+                },
+                {
+                  "name": "تبديل حرف",
+                  "letterRule": "substitute_one_letter",
+                  "patterns": ["كلمتان تختلفان بحرف"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val pack = importer.parsePack(customPackJson, fallbackTitle = "ملف.json")
+        assertEquals("مسابقات ثقافية وعلوم", pack.packName)
+        assertEquals("أجب باختصار علمي دقيق دون مقدمات.", pack.systemInstruction)
+        assertEquals(2, pack.topics.size)
+        assertEquals("اختبار طبي", pack.topics[0].name)
+        assertEquals("اذكر المصطلح العلمي فقط", pack.topics[0].description)
+        assertEquals("كلمة واحدة أو مصطلح", pack.topics[0].answerFormat)
+        assertEquals("substitute_one_letter", pack.topics[1].letterRule)
     }
 
     @Test
-    fun `learned memory json use case roundtrips examples and corrections`() {
+    fun `session context works in general mode without hardcoded puzzles and prioritizes imported pack`() {
+        val sessionUseCase = ManageSessionContextUseCase()
+
+        val generalHint = sessionUseCase.buildContextHint(
+            manualTopic = PreferencesSnapshot.MODE_AUTO,
+            learnedTopics = emptyList(),
+            learnedExamples = emptyList(),
+        )
+        assertTrue(generalHint.contains("مساعد أسئلة عام متعدد المجالات"))
+        assertFalse(generalHint.contains("نادل حمام"))
+        assertFalse(generalHint.contains("بحر حرب حبر"))
+
+        val importedTopics = listOf(
+            LearnedTopic(
+                name = "اختبار طبي",
+                patterns = listOf("ما اسم الفيتامين", "أي عضو يفرز الأنسولين"),
+                description = "اذكر المصطلح الطبي مباشرة",
+                answerFormat = "كلمة واحدة",
+                fromFile = true,
+            ),
+            LearnedTopic(
+                name = "تاريخ",
+                patterns = listOf("متى تأسست"),
+                fromFile = true,
+            ),
+        )
+        val examples = listOf(
+            LearnedExample(
+                id = "e1",
+                heard = "أي عضو يفرز الأنسولين",
+                topic = "اختبار طبي",
+                answer = "البنكرياس",
+                rejectedAnswers = listOf("الكبد", "الطحال"),
+                isCorrection = true,
+                timestamp = 20L,
+            ),
+            LearnedExample(
+                id = "e2",
+                heard = "متى تأسست الدولة",
+                topic = "تاريخ",
+                answer = "1727",
+                timestamp = 10L,
+            ),
+        )
+
+        sessionUseCase.recordTurn(topic = "رياضة", pattern = "كم عدد", answer = "11", heard = "عدد اللاعبين")
+
+        val focusedHint = sessionUseCase.buildContextHint(
+            manualTopic = "اختبار طبي",
+            learnedTopics = importedTopics,
+            learnedExamples = examples,
+            guidePackName = "حزمة طبية",
+            guideInstruction = "التزم بالإجابة الدقيقة",
+        )
+
+        assertTrue(focusedHint.contains("حزمة طبية"))
+        assertTrue(focusedHint.contains("التزم بالإجابة الدقيقة"))
+        assertTrue(focusedHint.contains("اذكر المصطلح الطبي مباشرة"))
+        assertTrue(focusedHint.contains("البنكرياس"))
+        assertTrue(focusedHint.contains("الكبد / الطحال"))
+        assertFalse(focusedHint.contains("1727"))
+
+        val vocabHint = sessionUseCase.buildVocabularyHint(
+            learnedTopics = importedTopics,
+            learnedExamples = examples,
+            guidePackName = "حزمة طبية",
+        )
+        assertTrue(vocabHint.contains("حزمة طبية"))
+        assertTrue(vocabHint.contains("اختبار طبي"))
+        assertTrue(vocabHint.contains("البنكرياس"))
+    }
+
+    @Test
+    fun `learned memory json use case roundtrips rejectedAnswers without leaking provider secrets`() {
         val jsonUseCase = LearnedMemoryJsonUseCase()
         val items = listOf(
             LearnedExample(
                 id = "ok_1",
-                heard = "بحر حرب: ما خمد لهبه / أرض ترعى فيها الدواب",
-                topic = "بحر حرب",
-                answer = "جمر / مرج",
-                wrongAnswer = "",
+                heard = "عاصمة اليابان",
+                topic = "جغرافيا",
+                answer = "طوكيو",
                 isCorrection = false,
                 timestamp = 1000L,
             ),
@@ -100,117 +219,112 @@ class IstraqDomainTest {
                 topic = "تغيير حرف",
                 answer = "قلم / علم",
                 wrongAnswer = "قلم / حلم",
+                rejectedAnswers = listOf("قلم / حلم", "قلم / فلم"),
                 isCorrection = true,
                 timestamp = 2000L,
             ),
         )
 
         val exported = jsonUseCase.exportToJson(items)
+        assertTrue(exported.contains("rejectedAnswers"))
+        assertFalse(exported.contains("apiKey"))
+
         val reimported = jsonUseCase.importFromJson(exported)
         assertEquals(2, reimported.size)
-        assertEquals("جمر / مرج", reimported[0].answer)
+        assertEquals("طوكيو", reimported[0].answer)
         assertFalse(reimported[0].isCorrection)
         assertEquals("قلم / علم", reimported[1].answer)
         assertEquals("قلم / حلم", reimported[1].wrongAnswer)
+        assertEquals(listOf("قلم / حلم", "قلم / فلم"), reimported[1].allRejected)
         assertTrue(reimported[1].isCorrection)
     }
 
     @Test
-    fun `focused topic context puts pinned topic rule, full guide, and corrections before session history`() {
-        val sessionUseCase = ManageSessionContextUseCase()
-        sessionUseCase.recordTurn(topic = "تاريخ", pattern = "متى حدث", answer = "1969", heard = "متى هبط الإنسان على القمر")
-        val fullPatterns = (1..7).map { "قاعدة رقم $it" }
-        val examples = listOf(
-            LearnedExample(
-                id = "e1",
-                heard = "سؤال مؤكد",
-                topic = "بحر حرب",
-                answer = "بحر / حرب",
-                isCorrection = false,
-                timestamp = 10L,
+    fun `preferences snapshot resolves per-provider keys, models, custom base url, and whisper credentials`() {
+        val snap = PreferencesSnapshot(
+            selectedProvider = AiProvider.ANTHROPIC,
+            providerApiKeys = mapOf(
+                AiProvider.GEMINI to "gem-key",
+                AiProvider.GROQ to "gsk-test",
+                AiProvider.ANTHROPIC to "sk-ant-test",
             ),
-            LearnedExample(
-                id = "e2",
-                heard = "سؤال مصحح",
-                topic = "بحر حرب",
-                answer = "جمر / مرج",
-                wrongAnswer = "جمر / مرق",
-                isCorrection = true,
-                timestamp = 20L,
+            providerModels = mapOf(
+                AiProvider.GEMINI to "gemini-3.8-flash",
+                AiProvider.ANTHROPIC to "claude-sonnet-4-20250514",
             ),
-            LearnedExample(
-                id = "e3",
-                heard = "سؤال من نوع آخر",
-                topic = "معاكاسات",
-                answer = "ليل / نهار",
-                isCorrection = true,
-                timestamp = 30L,
-            ),
+            customBaseUrl = "https://my-proxy.example/v1",
         )
 
-        val hint = sessionUseCase.buildContextHint(
-            manualTopic = "بحر حرب",
-            learnedTopics = listOf(
-                LearnedTopic(name = "بحر حرب", patterns = fullPatterns, hitCount = 3),
-                LearnedTopic(name = "معاكاسات", patterns = listOf("عكس الكلمة"), hitCount = 1),
-            ),
-            learnedExamples = examples,
+        assertEquals("sk-ant-test", snap.activeApiKey)
+        assertEquals("claude-sonnet-4-20250514", snap.activeModelName)
+        assertEquals("https://api.anthropic.com/v1", snap.activeBaseUrl)
+        assertEquals(AiProvider.GROQ to "gsk-test", snap.whisperCredentials())
+
+        val customSnap = snap.copy(selectedProvider = AiProvider.CUSTOM)
+        assertEquals("https://my-proxy.example/v1", customSnap.activeBaseUrl)
+        assertEquals("gpt-4o-mini", customSnap.activeModelName)
+
+        val noWhisper = PreferencesSnapshot(
+            providerApiKeys = mapOf(AiProvider.OPENROUTER to "or-key")
         )
-
-        val ruleIdx = hint.indexOf("بحر حرب")
-        val seventhPatternIdx = hint.indexOf("قاعدة رقم 7")
-        val corrIdx = hint.indexOf("جمر / مرج")
-        val okIdx = hint.indexOf("بحر / حرب")
-        val sessionIdx = hint.indexOf("سياق الأسئلة الأخيرة")
-
-        assertTrue(ruleIdx >= 0)
-        assertTrue(seventhPatternIdx > ruleIdx)
-        assertTrue(corrIdx in (ruleIdx + 1) until okIdx)
-        assertTrue(okIdx in 0 until sessionIdx)
-        assertFalse(hint.contains("سؤال من نوع آخر"))
+        assertNull(noWhisper.whisperCredentials())
     }
 
     @Test
-    fun `process voice, image, confirmation, and correction audio loop behave correctly`() = runTest {
+    fun `process voice, text, image, alternatives, confirmation, and correction loop work end to end`() = runTest {
         val fakePrefs = FakePreferencesRepository(
             PreferencesSnapshot(
                 removeHamza = true,
+                selectedProvider = AiProvider.OPENAI,
+                providerApiKeys = mapOf(AiProvider.OPENAI to "sk-openai"),
+                providerModels = mapOf(AiProvider.OPENAI to "gpt-4o-mini"),
+                voiceInputMode = VoiceInputMode.STT_FIRST,
                 useGoogleSearch = true,
                 thinkingMode = ThinkingMode.HIGH,
             )
         )
-        var capturedSearch = false
-        var capturedThinking = ThinkingMode.FAST
+        var lastConfig: AiRequestConfig? = null
         val fakeGateway = object : VoiceAssistantGateway {
             override suspend fun askFromAudio(
                 audioBytes: ByteArray,
-                modelName: String,
                 contextHint: String,
-                customApiKey: String,
-                useGoogleSearch: Boolean,
-                thinkingMode: ThinkingMode,
+                config: AiRequestConfig,
             ): VoiceQueryResult {
-                capturedSearch = useGoogleSearch
-                capturedThinking = thinkingMode
+                lastConfig = config
                 return VoiceQueryResult(
                     answer = "أمير / رمي.",
                     topic = "بحر حرب",
                     questionPattern = "نفس الحروف",
                     heard = "بحر حرب: قائد / قذف",
                     check = "نفس الحروف",
+                    alternatives = listOf("أمير / مير", "أمير / رمي"),
                     elapsedMs = 380L,
+                    isError = false,
+                )
+            }
+
+            override suspend fun askFromText(
+                spokenText: String,
+                contextHint: String,
+                config: AiRequestConfig,
+            ): VoiceQueryResult {
+                lastConfig = config
+                return VoiceQueryResult(
+                    answer = "أبوظبي.",
+                    topic = "جغرافيا",
+                    heard = spokenText,
+                    alternatives = listOf("دبي", "أبوظبي"),
+                    elapsedMs = 240L,
                     isError = false,
                 )
             }
 
             override suspend fun askFromImage(
                 imageBytes: ByteArray,
-                modelName: String,
                 contextHint: String,
-                customApiKey: String,
-                useGoogleSearch: Boolean,
-                thinkingMode: ThinkingMode,
+                config: AiRequestConfig,
             ): VoiceQueryResult {
+                lastConfig = config
                 return VoiceQueryResult(
                     answer = "أب / با.",
                     topic = "مرايا",
@@ -222,10 +336,9 @@ class IstraqDomainTest {
 
             override suspend fun extractSpokenAnswerOnly(
                 audioBytes: ByteArray,
-                modelName: String,
                 topic: String,
                 heardQuestion: String,
-                customApiKey: String,
+                config: AiRequestConfig,
             ): VoiceQueryResult {
                 return VoiceQueryResult(
                     answer = "أحمد / دحما.",
@@ -235,7 +348,21 @@ class IstraqDomainTest {
                     isError = false,
                 )
             }
+
+            override suspend fun fetchAvailableModels(
+                provider: AiProvider,
+                apiKey: String,
+                customBaseUrl: String,
+            ): Result<List<String>> = Result.success(provider.suggestedModels)
+
+            override suspend fun testConnection(
+                provider: AiProvider,
+                apiKey: String,
+                modelName: String,
+                customBaseUrl: String,
+            ): Result<String> = Result.success("تم الاتصال")
         }
+
         val sessionUseCase = ManageSessionContextUseCase()
         val useCase = ProcessVoiceQuestionUseCase(
             preferencesRepository = fakePrefs,
@@ -244,22 +371,31 @@ class IstraqDomainTest {
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
         )
 
+        // Direct audio path
         val audioRes = useCase(byteArrayOf(1, 2, 3))
         assertFalse(audioRes.isError)
-        assertTrue(capturedSearch)
-        assertEquals(ThinkingMode.HIGH, capturedThinking)
+        assertEquals(AiProvider.OPENAI, lastConfig?.provider)
+        assertEquals("sk-openai", lastConfig?.apiKey)
         assertEquals("امير / رمي", audioRes.answer)
+        assertEquals(listOf("امير / مير"), audioRes.alternatives)
         assertEquals("بحر حرب", audioRes.topic)
         assertEquals("بحر حرب: قائد / قذف", fakePrefs.currentSnapshot().history.first().heard)
 
-        // User confirms with "صح"
+        // Spoken text STT path
+        val textRes = useCase.processSpokenText("ما هي عاصمة الإمارات")
+        assertFalse(textRes.isError)
+        assertEquals("ابوظبي", textRes.answer)
+        assertEquals(listOf("دبي"), textRes.alternatives)
+
+        // User confirms with "صح" (passing rejected alternatives)
         useCase.saveConfirmedExample(
             heard = audioRes.heard,
             topic = audioRes.topic,
             answer = audioRes.answer,
+            rejectedAnswers = listOf("أمير / مير"),
         )
         assertEquals(1, fakePrefs.currentSnapshot().learnedExamples.size)
-        assertFalse(fakePrefs.currentSnapshot().learnedExamples.first().isCorrection)
+        assertEquals(listOf("أمير / مير"), fakePrefs.currentSnapshot().learnedExamples.first().allRejected)
 
         // User corrects with "خطأ" -> voice correction
         val corrRes = useCase.processCorrectionAudio(
@@ -267,12 +403,15 @@ class IstraqDomainTest {
             topic = audioRes.topic,
             heardQuestion = audioRes.heard,
             wrongAnswer = audioRes.answer,
+            existingRejected = audioRes.alternatives,
         )
         assertFalse(corrRes.isError)
         assertEquals("احمد / دحما", corrRes.answer)
         val latestLearned = fakePrefs.currentSnapshot().learnedExamples.first()
         assertTrue(latestLearned.isCorrection)
         assertEquals("امير / رمي", latestLearned.wrongAnswer)
+        assertTrue(latestLearned.allRejected.contains("امير / رمي"))
+        assertTrue(latestLearned.allRejected.contains("امير / مير"))
         assertEquals("احمد / دحما", latestLearned.answer)
 
         // Image processing also formats hamza
@@ -308,8 +447,37 @@ class IstraqDomainTest {
             _state.value = _state.value.copy(autoStopOnSilence = enabled)
         }
 
-        override fun saveApiSettings(apiKey: String, modelName: String) {
-            _state.value = _state.value.copy(apiKey = apiKey, modelName = modelName)
+        override fun setVoiceInputMode(mode: VoiceInputMode) {
+            _state.value = _state.value.copy(voiceInputMode = mode)
+        }
+
+        override fun setShowScreenshotInPill(enabled: Boolean) {
+            _state.value = _state.value.copy(showScreenshotInPill = enabled)
+        }
+
+        override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
+            _state.value = _state.value.copy(screenCaptureMode = mode)
+        }
+
+        override fun setSelectedProvider(provider: AiProvider) {
+            _state.value = _state.value.copy(selectedProvider = provider)
+        }
+
+        override fun saveProviderConfig(
+            provider: AiProvider,
+            apiKey: String,
+            modelName: String,
+            customBaseUrl: String,
+        ) {
+            val keys = _state.value.providerApiKeys.toMutableMap()
+            keys[provider] = apiKey
+            val models = _state.value.providerModels.toMutableMap()
+            if (modelName.isNotBlank()) models[provider] = modelName
+            _state.value = _state.value.copy(
+                providerApiKeys = keys,
+                providerModels = models,
+                customBaseUrl = if (provider == AiProvider.CUSTOM) customBaseUrl else _state.value.customBaseUrl,
+            )
         }
 
         override fun addHistoryItem(item: HistoryItem) {
@@ -321,8 +489,16 @@ class IstraqDomainTest {
             _state.value = _state.value.copy(history = emptyList())
         }
 
-        override fun mergeImportedTopics(topics: List<LearnedTopic>, fileName: String) {
-            _state.value = _state.value.copy(learnedTopics = topics, importedFileName = fileName)
+        override fun mergeImportedTopics(
+            topics: List<LearnedTopic>,
+            fileName: String,
+            guideInstruction: String,
+        ) {
+            _state.value = _state.value.copy(
+                learnedTopics = topics,
+                importedFileName = fileName,
+                importedGuideInstruction = guideInstruction,
+            )
         }
 
         override fun recordLearnedQuestion(topic: String, pattern: String) {
@@ -341,7 +517,11 @@ class IstraqDomainTest {
         }
 
         override fun clearLearnedTopics() {
-            _state.value = _state.value.copy(learnedTopics = emptyList(), importedFileName = "")
+            _state.value = _state.value.copy(
+                learnedTopics = emptyList(),
+                importedFileName = "",
+                importedGuideInstruction = "",
+            )
         }
 
         override fun addLearnedExample(example: LearnedExample) {

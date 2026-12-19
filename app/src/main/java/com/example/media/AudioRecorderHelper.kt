@@ -21,12 +21,12 @@ class AudioRecorderHelper(private val context: Context) {
                 MediaRecorder()
             }
             mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
                 setAudioSamplingRate(16000)
-                setAudioEncodingBitRate(32000)
+                setAudioEncodingBitRate(48000)
                 setOutputFile(outputFile.absolutePath)
                 prepare()
                 start()

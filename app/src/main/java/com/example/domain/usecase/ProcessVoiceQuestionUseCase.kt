@@ -1,9 +1,11 @@
 package com.example.domain.usecase
 
-import com.example.domain.model.ArabicPuzzleCatalog
+import com.example.domain.model.ArabicLetterRuleMatcher
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
+import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.VoiceQueryResult
+import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 
@@ -23,21 +25,31 @@ class ProcessVoiceQuestionUseCase(
             )
         }
 
-        val snapshot = preferencesRepository.currentSnapshot()
-        val contextHint = sessionContextUseCase.buildContextHint(
-            manualTopic = snapshot.manualTopic,
-            learnedTopics = snapshot.learnedTopics,
-            learnedExamples = snapshot.learnedExamples,
-        )
+        val (contextHint, config) = buildContextAndConfig()
         val rawResult = voiceAssistantGateway.askFromAudio(
             audioBytes = audioBytes,
-            modelName = snapshot.modelName,
             contextHint = contextHint,
-            customApiKey = snapshot.apiKey,
-            useGoogleSearch = snapshot.useGoogleSearch,
-            thinkingMode = snapshot.thinkingMode,
+            config = config,
         )
+        return finalizeQueryResult(rawResult)
+    }
 
+    suspend fun processSpokenText(spokenText: String): VoiceQueryResult {
+        val cleaned = spokenText.trim()
+        if (cleaned.isEmpty()) {
+            return VoiceQueryResult(
+                answer = "لم يتم التقاط كلام واضح، حاول مجدداً",
+                topic = "عام",
+                elapsedMs = 0L,
+                isError = true,
+            )
+        }
+        val (contextHint, config) = buildContextAndConfig()
+        val rawResult = voiceAssistantGateway.askFromText(
+            spokenText = cleaned,
+            contextHint = contextHint,
+            config = config,
+        )
         return finalizeQueryResult(rawResult)
     }
 
@@ -51,21 +63,12 @@ class ProcessVoiceQuestionUseCase(
             )
         }
 
-        val snapshot = preferencesRepository.currentSnapshot()
-        val contextHint = sessionContextUseCase.buildContextHint(
-            manualTopic = snapshot.manualTopic,
-            learnedTopics = snapshot.learnedTopics,
-            learnedExamples = snapshot.learnedExamples,
-        )
+        val (contextHint, config) = buildContextAndConfig()
         val rawResult = voiceAssistantGateway.askFromImage(
             imageBytes = imageBytes,
-            modelName = snapshot.modelName,
             contextHint = contextHint,
-            customApiKey = snapshot.apiKey,
-            useGoogleSearch = snapshot.useGoogleSearch,
-            thinkingMode = snapshot.thinkingMode,
+            config = config,
         )
-
         return finalizeQueryResult(rawResult)
     }
 
@@ -74,6 +77,7 @@ class ProcessVoiceQuestionUseCase(
         topic: String,
         heardQuestion: String,
         wrongAnswer: String,
+        existingRejected: List<String> = emptyList(),
     ): VoiceQueryResult {
         if (audioBytes.isEmpty()) {
             return VoiceQueryResult(
@@ -86,13 +90,13 @@ class ProcessVoiceQuestionUseCase(
         }
 
         val snapshot = preferencesRepository.currentSnapshot()
-        val canonicalTopic = ArabicPuzzleCatalog.normalizeTopicName(topic)
+        val canonicalTopic = ArabicLetterRuleMatcher.normalizeTopicName(topic)
+        val (_, config) = buildContextAndConfig()
         val rawCorrection = voiceAssistantGateway.extractSpokenAnswerOnly(
             audioBytes = audioBytes,
-            modelName = snapshot.modelName,
             topic = canonicalTopic,
             heardQuestion = heardQuestion,
-            customApiKey = snapshot.apiKey,
+            config = config,
         )
 
         val formatted = formatArabicAnswerUseCase(rawCorrection.answer, snapshot.removeHamza)
@@ -107,14 +111,50 @@ class ProcessVoiceQuestionUseCase(
             )
         }
 
+        saveCorrectionText(
+            heardQuestion = heardQuestion,
+            topic = canonicalTopic,
+            correctAnswer = formatted,
+            wrongAnswer = wrongAnswer,
+            existingRejected = existingRejected,
+        )
+
+        return VoiceQueryResult(
+            answer = formatted,
+            topic = canonicalTopic,
+            heard = heardQuestion,
+            rejectedAnswers = (existingRejected + wrongAnswer).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            elapsedMs = rawCorrection.elapsedMs,
+            isError = false,
+        )
+    }
+
+    fun saveCorrectionText(
+        heardQuestion: String,
+        topic: String,
+        correctAnswer: String,
+        wrongAnswer: String,
+        existingRejected: List<String> = emptyList(),
+    ) {
+        val snapshot = preferencesRepository.currentSnapshot()
+        val cleanAnswer = formatArabicAnswerUseCase(correctAnswer, snapshot.removeHamza)
+        if (cleanAnswer.isBlank()) return
+        val canonicalTopic = ArabicLetterRuleMatcher.normalizeTopicName(topic)
+        val cleanWrong = wrongAnswer.trim()
+        val rejected = (existingRejected + cleanWrong)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != cleanAnswer }
+            .distinct()
+
         val now = System.currentTimeMillis()
         preferencesRepository.addLearnedExample(
             LearnedExample(
                 id = "corr_$now",
                 heard = heardQuestion.trim().ifEmpty { "تصحيح صوتي" },
                 topic = canonicalTopic,
-                answer = formatted,
-                wrongAnswer = wrongAnswer.trim(),
+                answer = cleanAnswer,
+                wrongAnswer = cleanWrong.ifEmpty { rejected.firstOrNull().orEmpty() },
+                rejectedAnswers = rejected,
                 isCorrection = true,
                 timestamp = now,
             )
@@ -122,43 +162,92 @@ class ProcessVoiceQuestionUseCase(
         sessionContextUseCase.recordTurn(
             topic = canonicalTopic,
             pattern = "",
-            answer = formatted,
+            answer = cleanAnswer,
             heard = heardQuestion,
-        )
-
-        return VoiceQueryResult(
-            answer = formatted,
-            topic = canonicalTopic,
-            heard = heardQuestion,
-            elapsedMs = rawCorrection.elapsedMs,
-            isError = false,
         )
     }
 
-    fun saveConfirmedExample(heard: String, topic: String, answer: String) {
+    fun saveConfirmedExample(
+        heard: String,
+        topic: String,
+        answer: String,
+        rejectedAnswers: List<String> = emptyList(),
+    ) {
         val cleanAnswer = formatArabicAnswerUseCase(answer, preferencesRepository.currentSnapshot().removeHamza)
         if (cleanAnswer.isBlank()) return
+        val cleanRejected = rejectedAnswers
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != cleanAnswer }
+            .distinct()
         val now = System.currentTimeMillis()
         preferencesRepository.addLearnedExample(
             LearnedExample(
                 id = "ok_$now",
                 heard = heard.trim().ifEmpty { cleanAnswer },
-                topic = ArabicPuzzleCatalog.normalizeTopicName(topic),
+                topic = ArabicLetterRuleMatcher.normalizeTopicName(topic),
                 answer = cleanAnswer,
-                wrongAnswer = "",
-                isCorrection = false,
+                wrongAnswer = cleanRejected.firstOrNull().orEmpty(),
+                rejectedAnswers = cleanRejected,
+                isCorrection = cleanRejected.isNotEmpty(),
                 timestamp = now,
             )
         )
     }
 
+    private fun buildContextAndConfig(): Pair<String, AiRequestConfig> {
+        val snapshot = preferencesRepository.currentSnapshot()
+        val contextHint = sessionContextUseCase.buildContextHint(
+            manualTopic = snapshot.manualTopic,
+            learnedTopics = snapshot.learnedTopics,
+            learnedExamples = snapshot.learnedExamples,
+            guidePackName = snapshot.activeGuidePackLabel,
+            guideInstruction = snapshot.importedGuideInstruction,
+        )
+        val vocabHint = sessionContextUseCase.buildVocabularyHint(
+            learnedTopics = snapshot.learnedTopics,
+            learnedExamples = snapshot.learnedExamples,
+            guidePackName = snapshot.activeGuidePackLabel,
+        )
+        val pinnedTopicSpec = if (snapshot.manualTopic != PreferencesSnapshot.MODE_AUTO) {
+            snapshot.learnedTopics.firstOrNull {
+                it.name.trim().equals(snapshot.manualTopic.trim(), ignoreCase = true)
+            }
+        } else {
+            null
+        }
+        val whisperCreds = snapshot.whisperCredentials()
+        val config = AiRequestConfig(
+            provider = snapshot.selectedProvider,
+            apiKey = snapshot.activeApiKey,
+            modelName = snapshot.activeModelName,
+            customBaseUrl = snapshot.activeBaseUrl,
+            useGoogleSearch = snapshot.useGoogleSearch,
+            thinkingMode = snapshot.thinkingMode,
+            voiceInputMode = snapshot.voiceInputMode,
+            whisperProvider = whisperCreds?.first,
+            whisperApiKey = whisperCreds?.second.orEmpty(),
+            vocabularyHint = vocabHint,
+            activeTopicRuleText = pinnedTopicSpec?.let {
+                listOf(it.description, it.patterns.joinToString(" "))
+                    .filter { part -> part.isNotBlank() }
+                    .joinToString(" ")
+            }.orEmpty(),
+            activeTopicLetterRule = pinnedTopicSpec?.letterRule.orEmpty(),
+        )
+        return contextHint to config
+    }
+
     private fun finalizeQueryResult(rawResult: VoiceQueryResult): VoiceQueryResult {
         val snapshot = preferencesRepository.currentSnapshot()
         val formattedAnswer = formatArabicAnswerUseCase(rawResult.answer, snapshot.removeHamza)
+        val formattedAlternatives = rawResult.alternatives
+            .map { formatArabicAnswerUseCase(it, snapshot.removeHamza) }
+            .filter { it.isNotBlank() && it != formattedAnswer }
+            .distinct()
         val finalIsError = rawResult.isError || formattedAnswer.isBlank()
         val finalAnswer = formattedAnswer.ifBlank { "لم يتم استلام إجابة" }
         val cleanHeard = rawResult.heard.trim()
-        val canonicalTopic = ArabicPuzzleCatalog.normalizeTopicName(rawResult.topic)
+        val canonicalTopic = ArabicLetterRuleMatcher.normalizeTopicName(rawResult.topic)
 
         if (!finalIsError) {
             sessionContextUseCase.recordTurn(
@@ -187,6 +276,8 @@ class ProcessVoiceQuestionUseCase(
             questionPattern = rawResult.questionPattern,
             heard = cleanHeard,
             check = rawResult.check,
+            alternatives = formattedAlternatives,
+            rejectedAnswers = rawResult.rejectedAnswers,
             elapsedMs = rawResult.elapsedMs,
             isError = finalIsError,
         )

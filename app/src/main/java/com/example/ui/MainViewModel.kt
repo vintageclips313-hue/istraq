@@ -15,19 +15,25 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppContainer
+import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.VoiceInputMode
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.service.FloatingAssistantService
+import com.example.service.IstraqAccessibilityService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class PermissionsUiState(
     val hasMic: Boolean = false,
@@ -37,10 +43,25 @@ data class PermissionsUiState(
     val allCoreGranted: Boolean get() = hasMic && hasOverlay
 }
 
+sealed interface ConnectionTestUiState {
+    data object Idle : ConnectionTestUiState
+    data object Testing : ConnectionTestUiState
+    data class Success(val message: String) : ConnectionTestUiState
+    data class Error(val message: String) : ConnectionTestUiState
+}
+
 data class MainUiState(
     val permissions: PermissionsUiState = PermissionsUiState(),
     val isServiceRunning: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
     val removeHamza: Boolean = false,
+    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val providerApiKeys: Map<AiProvider, String> = emptyMap(),
+    val providerModels: Map<AiProvider, String> = emptyMap(),
+    val customBaseUrl: String = "",
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val showScreenshotInPill: Boolean = true,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.AUTO_ACCESSIBILITY_FIRST,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val useGoogleSearch: Boolean = true,
     val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
@@ -49,11 +70,13 @@ data class MainUiState(
     val learnedTopics: List<LearnedTopic> = emptyList(),
     val learnedExamples: List<LearnedExample> = emptyList(),
     val importedFileName: String = "",
-    val apiKey: String = "",
-    val modelName: String = PreferencesSnapshot.DEFAULT_MODEL,
+    val importedGuideInstruction: String = "",
     val sessionTurns: List<SessionTurn> = emptyList(),
     val dominantTopic: String = "عام",
-)
+) {
+    val activeGuideLabel: String
+        get() = importedFileName.substringBeforeLast('.').trim().ifEmpty { "عام" }
+}
 
 data class ImportResult(
     val success: Boolean,
@@ -69,19 +92,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = AppContainer.preferencesRepository
     private val importGuideUseCase = AppContainer.importQuestionGuideUseCase
     private val memoryJsonUseCase = AppContainer.learnedMemoryJsonUseCase
+    private val gateway = AppContainer.voiceAssistantGateway
     val sessionContextUseCase: ManageSessionContextUseCase = AppContainer.sessionContextUseCase
     private val _permissions = MutableStateFlow(readPermissions(application))
+
+    private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
+    val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
+
+    private val _isFetchingModels = MutableStateFlow(false)
+    val isFetchingModels: StateFlow<Boolean> = _isFetchingModels.asStateFlow()
+
+    private val _connectionTestState = MutableStateFlow<ConnectionTestUiState>(ConnectionTestUiState.Idle)
+    val connectionTestState: StateFlow<ConnectionTestUiState> = _connectionTestState.asStateFlow()
 
     val uiState: StateFlow<MainUiState> = combine(
         _permissions,
         FloatingAssistantService.isRunningFlow,
+        IstraqAccessibilityService.isConnectedFlow,
         prefsRepo.state,
         sessionContextUseCase.sessionTurns,
-    ) { permissions, isRunning, snapshot, turns ->
+    ) { permissions, isRunning, isAccessibility, snapshot, turns ->
         MainUiState(
             permissions = permissions,
             isServiceRunning = isRunning,
+            isAccessibilityEnabled = isAccessibility,
             removeHamza = snapshot.removeHamza,
+            selectedProvider = snapshot.selectedProvider,
+            providerApiKeys = snapshot.providerApiKeys,
+            providerModels = snapshot.providerModels,
+            customBaseUrl = snapshot.customBaseUrl,
+            voiceInputMode = snapshot.voiceInputMode,
+            showScreenshotInPill = snapshot.showScreenshotInPill,
+            screenCaptureMode = snapshot.screenCaptureMode,
             manualTopic = snapshot.manualTopic,
             useGoogleSearch = snapshot.useGoogleSearch,
             thinkingMode = snapshot.thinkingMode,
@@ -90,32 +132,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             learnedTopics = snapshot.learnedTopics,
             learnedExamples = snapshot.learnedExamples,
             importedFileName = snapshot.importedFileName,
-            apiKey = snapshot.apiKey,
-            modelName = snapshot.modelName,
+            importedGuideInstruction = snapshot.importedGuideInstruction,
             sessionTurns = turns,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MainUiState(
-            permissions = readPermissions(application),
+        initialValue = buildInitialState(application),
+    )
+
+    private fun buildInitialState(app: Application): MainUiState {
+        val snap = prefsRepo.currentSnapshot()
+        return MainUiState(
+            permissions = readPermissions(app),
             isServiceRunning = FloatingAssistantService.isRunning,
-            removeHamza = prefsRepo.currentSnapshot().removeHamza,
-            manualTopic = prefsRepo.currentSnapshot().manualTopic,
-            useGoogleSearch = prefsRepo.currentSnapshot().useGoogleSearch,
-            thinkingMode = prefsRepo.currentSnapshot().thinkingMode,
-            autoStopOnSilence = prefsRepo.currentSnapshot().autoStopOnSilence,
-            history = prefsRepo.currentSnapshot().history,
-            learnedTopics = prefsRepo.currentSnapshot().learnedTopics,
-            learnedExamples = prefsRepo.currentSnapshot().learnedExamples,
-            importedFileName = prefsRepo.currentSnapshot().importedFileName,
-            apiKey = prefsRepo.currentSnapshot().apiKey,
-            modelName = prefsRepo.currentSnapshot().modelName,
+            isAccessibilityEnabled = IstraqAccessibilityService.isConnected,
+            removeHamza = snap.removeHamza,
+            selectedProvider = snap.selectedProvider,
+            providerApiKeys = snap.providerApiKeys,
+            providerModels = snap.providerModels,
+            customBaseUrl = snap.customBaseUrl,
+            voiceInputMode = snap.voiceInputMode,
+            showScreenshotInPill = snap.showScreenshotInPill,
+            screenCaptureMode = snap.screenCaptureMode,
+            manualTopic = snap.manualTopic,
+            useGoogleSearch = snap.useGoogleSearch,
+            thinkingMode = snap.thinkingMode,
+            autoStopOnSilence = snap.autoStopOnSilence,
+            history = snap.history,
+            learnedTopics = snap.learnedTopics,
+            learnedExamples = snap.learnedExamples,
+            importedFileName = snap.importedFileName,
+            importedGuideInstruction = snap.importedGuideInstruction,
             sessionTurns = sessionContextUseCase.sessionTurns.value,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
         )
-    )
+    }
 
     fun refreshPermissions() {
         _permissions.value = readPermissions(getApplication())
@@ -123,14 +176,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectMode(mode: String) {
         prefsRepo.setManualTopic(mode)
-    }
-
-    fun toggleHamza() {
-        prefsRepo.setRemoveHamza(!prefsRepo.currentSnapshot().removeHamza)
-    }
-
-    fun toggleGoogleSearch() {
-        prefsRepo.setUseGoogleSearch(!prefsRepo.currentSnapshot().useGoogleSearch)
     }
 
     fun clearHistoryAndResetContext() {
@@ -196,29 +241,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val content = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                 it.readText()
             }.orEmpty()
-            val parsed = importGuideUseCase.parse(content, fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "ملف مخصص" })
-            if (parsed.isEmpty()) {
+            val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "حزمة مخصّصة" }
+            val pack = importGuideUseCase.parsePack(content, fallbackTitle = fallbackTitle)
+            if (pack.topics.isEmpty() && pack.systemInstruction.isBlank()) {
                 ImportResult(success = false)
             } else {
-                prefsRepo.mergeImportedTopics(parsed, fileName)
-                ImportResult(success = true, count = parsed.size, fileName = fileName)
+                prefsRepo.mergeImportedTopics(
+                    topics = pack.topics,
+                    fileName = pack.packName.ifBlank { fileName },
+                    guideInstruction = pack.systemInstruction,
+                )
+                ImportResult(
+                    success = true,
+                    count = pack.topics.size,
+                    fileName = pack.packName.ifBlank { fileName },
+                )
             }
         } catch (_: Exception) {
             ImportResult(success = false)
         }
     }
 
-    fun saveApiSettings(
+    fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) {
+        viewModelScope.launch {
+            _isFetchingModels.value = true
+            val result = gateway.fetchAvailableModels(provider, apiKey, customBaseUrl)
+            _fetchedModels.value = result.getOrDefault(provider.suggestedModels)
+            _isFetchingModels.value = false
+        }
+    }
+
+    fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) {
+        viewModelScope.launch {
+            _connectionTestState.value = ConnectionTestUiState.Testing
+            val res = gateway.testConnection(provider, apiKey, modelName, customBaseUrl)
+            _connectionTestState.value = res.fold(
+                onSuccess = { msg -> ConnectionTestUiState.Success(msg) },
+                onFailure = { err ->
+                    ConnectionTestUiState.Error(err.localizedMessage ?: "فشل اختبار الاتصال")
+                },
+            )
+        }
+    }
+
+    fun clearConnectionTest() {
+        _connectionTestState.value = ConnectionTestUiState.Idle
+        _fetchedModels.value = emptyList()
+    }
+
+    fun saveAllSettings(
+        provider: AiProvider,
         apiKey: String,
         modelName: String,
+        customBaseUrl: String,
+        voiceInputMode: VoiceInputMode,
+        showScreenshotInPill: Boolean,
+        screenCaptureMode: ScreenCaptureMode,
+        removeHamza: Boolean,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
+        manualTopic: String,
     ) {
-        prefsRepo.saveApiSettings(apiKey, modelName)
+        prefsRepo.saveProviderConfig(
+            provider = provider,
+            apiKey = apiKey,
+            modelName = modelName,
+            customBaseUrl = customBaseUrl,
+        )
+        prefsRepo.setVoiceInputMode(voiceInputMode)
+        prefsRepo.setShowScreenshotInPill(showScreenshotInPill)
+        prefsRepo.setScreenCaptureMode(screenCaptureMode)
+        prefsRepo.setRemoveHamza(removeHamza)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
         prefsRepo.setThinkingMode(thinkingMode)
         prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
+        prefsRepo.setManualTopic(manualTopic)
     }
 
     fun copyTextToClipboard(text: String) {

@@ -36,7 +36,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure App Check with launch intent before setContent, ViewModels, or Firebase operations.
         configureAppCheck(this, intent)
 
         val darkBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -48,6 +47,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             IstraqTheme(darkTheme = true) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val fetchedModels by viewModel.fetchedModels.collectAsStateWithLifecycle()
+                val isFetchingModels by viewModel.isFetchingModels.collectAsStateWithLifecycle()
+                val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 var pendingAutoStart by remember { mutableStateOf(false) }
@@ -60,10 +62,10 @@ class MainActivity : ComponentActivity() {
                         scope.launch {
                             if (result.success) {
                                 snackbarHostState.showSnackbar(
-                                    "تم تعلّم ${result.count} نوع من ${result.fileName}"
+                                    "تم استيراد حزمة ${result.fileName} (${result.count} نوع)"
                                 )
                             } else {
-                                snackbarHostState.showSnackbar("تعذر قراءة أنواع الأسئلة من الملف")
+                                snackbarHostState.showSnackbar("تعذر قراءة الحزمة من الملف")
                             }
                         }
                     }
@@ -200,6 +202,9 @@ class MainActivity : ComponentActivity() {
 
                 IstraqDashboardScreen(
                     uiState = uiState,
+                    fetchedModels = fetchedModels,
+                    isFetchingModels = isFetchingModels,
+                    connectionTestState = connectionTestState,
                     sessionContextUseCase = viewModel.sessionContextUseCase,
                     snackbarHostState = snackbarHostState,
                     onStartFloatingClick = { startFloatingFlow() },
@@ -211,6 +216,9 @@ class MainActivity : ComponentActivity() {
                     onRequestOverlayPermission = {
                         pendingAutoStart = false
                         launchOverlaySettings(overlayLauncher)
+                    },
+                    onOpenAccessibilitySettings = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
                     onImportFileClick = {
                         documentPickerLauncher.launch(
@@ -224,16 +232,34 @@ class MainActivity : ComponentActivity() {
                         importMemoryLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
                     },
                     onSelectMode = { mode -> viewModel.selectMode(mode) },
-                    onToggleHamza = { viewModel.toggleHamza() },
-                    onToggleGoogleSearch = { viewModel.toggleGoogleSearch() },
                     onClearLearnedTopics = { viewModel.clearLearnedTopics() },
                     onUpdateLearnedExample = { example -> viewModel.updateLearnedExample(example) },
                     onDeleteLearnedExample = { id -> viewModel.deleteLearnedExample(id) },
                     onClearLearnedExamples = { viewModel.clearLearnedExamples() },
                     onClearHistory = { viewModel.clearHistoryAndResetContext() },
                     onCopyHistoryItem = { answer -> viewModel.copyTextToClipboard(answer) },
-                    onSaveApiSettings = { key, model, useSearch, thinkingMode, autoStop ->
-                        viewModel.saveApiSettings(key, model, useSearch, thinkingMode, autoStop)
+                    onFetchModels = { provider, key, baseUrl ->
+                        viewModel.fetchModels(provider, key, baseUrl)
+                    },
+                    onTestConnection = { provider, key, model, baseUrl ->
+                        viewModel.testConnection(provider, key, model, baseUrl)
+                    },
+                    onClearConnectionTest = { viewModel.clearConnectionTest() },
+                    onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, showShot, captureMode, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+                        viewModel.saveAllSettings(
+                            provider = provider,
+                            apiKey = key,
+                            modelName = model,
+                            customBaseUrl = baseUrl,
+                            voiceInputMode = voiceMode,
+                            showScreenshotInPill = showShot,
+                            screenCaptureMode = captureMode,
+                            removeHamza = removeHamza,
+                            useGoogleSearch = useSearch,
+                            thinkingMode = thinkingMode,
+                            autoStopOnSilence = autoStop,
+                            manualTopic = manualTopic,
+                        )
                     },
                 )
             }

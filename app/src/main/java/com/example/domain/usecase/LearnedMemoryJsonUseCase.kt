@@ -14,6 +14,13 @@ class LearnedMemoryJsonUseCase {
             sb.append("    \"heard\": \"").append(escapeJson(item.heard)).appendLine("\",")
             sb.append("    \"answer\": \"").append(escapeJson(item.answer)).appendLine("\",")
             sb.append("    \"wrongAnswer\": \"").append(escapeJson(item.wrongAnswer)).appendLine("\",")
+            sb.append("    \"rejectedAnswers\": [")
+            val rejected = item.allRejected
+            rejected.forEachIndexed { rIdx, rVal ->
+                sb.append("\"").append(escapeJson(rVal)).append("\"")
+                if (rIdx < rejected.lastIndex) sb.append(", ")
+            }
+            sb.appendLine("],")
             sb.append("    \"isCorrection\": ").append(item.isCorrection).appendLine(",")
             sb.append("    \"timestamp\": ").append(item.timestamp)
             sb.appendLine()
@@ -42,10 +49,18 @@ class LearnedMemoryJsonUseCase {
                 if (answer.isEmpty() || heard.isEmpty()) return@mapIndexedNotNull null
                 val topic = map["topic"]?.toString()?.trim().orEmpty().ifEmpty { "عام" }
                 val wrong = map["wrongAnswer"]?.toString()?.trim().orEmpty()
+                val rawRejected = map["rejectedAnswers"] as? List<*>
+                val rejectedList = buildList {
+                    rawRejected?.forEach { item ->
+                        val s = item?.toString()?.trim().orEmpty()
+                        if (s.isNotEmpty() && s != answer && s !in this) add(s)
+                    }
+                    if (wrong.isNotEmpty() && wrong != answer && wrong !in this) add(wrong)
+                }
                 val isCorrection = when (val c = map["isCorrection"]) {
                     is Boolean -> c
                     is String -> c.equals("true", ignoreCase = true)
-                    else -> wrong.isNotEmpty()
+                    else -> rejectedList.isNotEmpty()
                 }
                 val ts = map["timestamp"]?.toString()?.toLongOrNull() ?: (System.currentTimeMillis() - index)
                 val id = map["id"]?.toString()?.trim().orEmpty().ifEmpty { "imp_${ts}_$index" }
@@ -54,7 +69,8 @@ class LearnedMemoryJsonUseCase {
                     heard = heard,
                     topic = topic,
                     answer = answer,
-                    wrongAnswer = wrong,
+                    wrongAnswer = wrong.ifEmpty { rejectedList.firstOrNull().orEmpty() },
+                    rejectedAnswers = rejectedList,
                     isCorrection = isCorrection,
                     timestamp = ts,
                 )

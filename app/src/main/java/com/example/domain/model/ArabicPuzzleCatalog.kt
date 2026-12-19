@@ -1,121 +1,79 @@
 package com.example.domain.model
 
-data class PuzzleTypeSpec(
-    val name: String,
-    val aliases: List<String> = emptyList(),
-    val rule: String,
-    val answerFormat: String,
-    val example: String,
-)
+enum class LetterConstraintKind {
+    ANAGRAM_2,
+    ANAGRAM_3,
+    DELETE_ONE_LETTER,
+    SUBSTITUTE_ONE_LETTER,
+    INTERLEAVE,
+}
 
-object ArabicPuzzleCatalog {
-    val all: List<PuzzleTypeSpec> = listOf(
-        PuzzleTypeSpec(
-            name = "بحر بحر",
-            aliases = listOf("بحر وبحر", "جناس بحر"),
-            rule = "كلمتان متطابقتان في اللفظ أو القراءة مع اختلاف المعنى تماماً حسب السياق المذكور في شطري السؤال.",
-            answerFormat = "كلمة1 / كلمة2",
-            example = "مثال: اسم نبات / عضو في الجسم ← ساق / ساق (أو الكلمتان المتجانستان المطابقتان للشطرين).",
-        ),
-        PuzzleTypeSpec(
-            name = "بحر حرب",
-            aliases = listOf("بحر وحرب", "تصحيف ثنائي", "قلب الحروف"),
-            rule = "كلمتان مختلفتا الترتيب تتكونان من نفس الحروف تماماً (نفس عدد ونوع الحروف في الكلمتين دون زيادة أو نقصان).",
-            answerFormat = "كلمة1 / كلمة2",
-            example = "مثال: ما خمد لهبه وبقي حياً / أرض ترعى فيها الدواب ← رماد / مدار (أو بحر / حرب).",
-        ),
-        PuzzleTypeSpec(
-            name = "بحر حرب حبر",
-            aliases = listOf("بحر وحرب وحبر", "ثلاثي الحروف"),
-            rule = "ثلاث كلمات مختلفة الترتيب تشترك في نفس الحروف تماماً عدداً ونوعاً لكل تعريف من التعريفات الثلاثة.",
-            answerFormat = "كلمة1 / كلمة2 / كلمة3",
-            example = "مثال: بحر / حرب / حبر.",
-        ),
-        PuzzleTypeSpec(
-            name = "بحر حب",
-            aliases = listOf("بحر وحب"),
-            rule = "كلمتان الفرق بينهما حرف واحد محذوف فقط (مع إمكانية اختلاف الترتيب أو بقائه)، بحيث إذا أزلت حرفاً واحداً من الكلمة الكبرى تطابقت حروفها مع الصغرى.",
-            answerFormat = "كلمة1 / كلمة2",
-            example = "مثال: بحر / حب (بحذف حرف الراء من بحر).",
-        ),
-        PuzzleTypeSpec(
-            name = "نادل حمام",
-            aliases = listOf("نادل وحمام", "عبارة مقلوبة"),
-            rule = "استبدال أو قلب موضع الحروف أو الكلمات بين صفتين أو تركيب من كلمتين لتكوين العبارة المطلوبة أو الكلمتين المتقابلتين.",
-            answerFormat = "عبارة من كلمتين أو كلمة1 / كلمة2",
-            example = "مثال: نادل حمام.",
-        ),
-        PuzzleTypeSpec(
-            name = "تغيير حرف",
-            aliases = listOf("تغير حرف", "ابدال حرف"),
-            rule = "كلمتان بنفس الطول وعدد الحروف تماماً وتختلفان في حرف واحد فقط في نفس الموضع.",
-            answerFormat = "كلمة1 / كلمة2",
-            example = "مثال: نور / نار، أو حبر / خبر.",
-        ),
-        PuzzleTypeSpec(
-            name = "متلازمة",
-            aliases = listOf("متلازمه", "متلازمات", "متلازمة لفظية"),
-            rule = "عبارة شائعة أو متلازمة لفظية مألوفة من كلمتين مترابطتين تقترنان ببعضهما في الاستعمال العربي أو الأمثال.",
-            answerFormat = "عبارة من كلمتين",
-            example = "مثال: بيت القصيد، أو حجر الأساس.",
-        ),
-        PuzzleTypeSpec(
-            name = "تنقيص حرف",
-            aliases = listOf("نقص حرف", "حذف حرف", "تنقيص"),
-            rule = "كلمة يُحذف منها حرف واحد فقط لتكوين الكلمة الثانية المطلوبة (أو استنتاج الحرف/الكلمة الناقصة في المربعات المخفية عند الإرسال البصري).",
-            answerFormat = "كلمة1 / كلمة2 أو الكلمة المطلوبة فقط",
-            example = "مثال: سماء / ماء، أو الكلمة المستنتجة من مربعات الحروف.",
-        ),
-        PuzzleTypeSpec(
-            name = "مرايا",
-            aliases = listOf("مرآة", "مرايه", "قلب كامل"),
-            rule = "قراءة الكلمة أو العبارة معكوسة الحروف تماماً من اليمين إلى اليسار كما تبدو في المرآة.",
-            answerFormat = "كلمة واحدة أو كلمة1 / كلمة2",
-            example = "مثال: ليبيا / ابيل، أو رام / مار.",
-        ),
-        PuzzleTypeSpec(
-            name = "تشابك",
-            aliases = listOf("تداخل الحروف", "دمج بالتناوب"),
-            rule = "استنتاج كلمتين وسيطتين لمعنيين مذكورين ثم دمجهما بالتناوب الحرفي (الحرف الأول من الأولى ثم الأول من الثانية ثم الثاني من الأولى...) لإنتاج كلمة واحدة جديدة، واذكر الكلمتين الوسيطتين في حقل check بصيغة (وسيط1 + وسيط2).",
-            answerFormat = "كلمة واحدة ناتجة عن الدمج",
-            example = "مثال: check=\"بحر + نور\" ، answer=\"بنحور\" (حرف من الأولى يليه حرف من الثانية بالتناوب).",
-        ),
-        PuzzleTypeSpec(
-            name = "مرايا مبهم",
-            aliases = listOf("مرايه مبهم", "مرايا غامض"),
-            rule = "لغز يعتمد على وصف تورية أو دلالة مبهمة لكلمة تنعكس حروفها (مرآة) لتعطي الكلمة المطلوبة أو الكلمتين المتعاكستين.",
-            answerFormat = "كلمة واحدة أو كلمة1 / كلمة2",
-            example = "مثال: استخراج المعنى الخفي ثم تطبيق القراءة العكسية بدقة.",
-        ),
-        PuzzleTypeSpec(
-            name = "معاكاسات",
-            aliases = listOf("معاكسات", "تضاد", "ضد الكلمة"),
-            rule = "كلمتان متضادتان في المعنى تماماً أو إيجاد الضد المباشر للكلمة الموصوفة في السؤال.",
-            answerFormat = "كلمة1 / كلمة2 أو الكلمة المضادة",
-            example = "مثال: شجاعة / جبن، أو ليل / نهار.",
-        ),
-    )
+/**
+ * Utility that ONLY detects whether a dynamically active topic or custom JSON rule
+ * expresses a formal Arabic letter transformation constraint (e.g., anagram, deletion,
+ * substitution, or alternating interleave). It is never injected as a static menu
+ * or hardcoded puzzle list into prompts or screens.
+ */
+object ArabicLetterRuleMatcher {
 
-    val canonicalNames: List<String> = all.map { it.name }
+    fun detectConstraint(
+        topic: String,
+        ruleText: String = "",
+        explicitRuleKey: String = "",
+    ): LetterConstraintKind? {
+        val explicit = explicitRuleKey.trim().lowercase()
+        when (explicit) {
+            "anagram_2", "anagram2" -> return LetterConstraintKind.ANAGRAM_2
+            "anagram_3", "anagram3" -> return LetterConstraintKind.ANAGRAM_3
+            "delete_1", "delete_one", "one_letter_deletion" -> return LetterConstraintKind.DELETE_ONE_LETTER
+            "substitute_1", "substitute_one", "one_letter_substitution" -> return LetterConstraintKind.SUBSTITUTE_ONE_LETTER
+            "interleave", "alternating_interleave" -> return LetterConstraintKind.INTERLEAVE
+        }
 
-    fun findByName(rawTopic: String): PuzzleTypeSpec? {
-        val normalizedInput = normalizeTopicKey(rawTopic)
-        if (normalizedInput.isEmpty()) return null
-        return all.firstOrNull { spec ->
-            normalizeTopicKey(spec.name) == normalizedInput ||
-                spec.aliases.any { normalizeTopicKey(it) == normalizedInput }
-        } ?: all.firstOrNull { spec ->
-            normalizeTopicKey(spec.name) in normalizedInput ||
-                spec.aliases.any { normalizeTopicKey(it) in normalizedInput }
+        val topicKey = normalizeKey(topic)
+        val combinedRuleKey = normalizeKey("$topic $ruleText")
+
+        return when {
+            topicKey == "بحرحربحبر" ||
+                "ثلاثكلماتبنفسالحروف" in combinedRuleKey ||
+                "ثلاثيالحروف" in combinedRuleKey -> LetterConstraintKind.ANAGRAM_3
+
+            topicKey == "بحرحرب" ||
+                "جناسالقلب" in combinedRuleKey ||
+                "قلبالحروف" in combinedRuleKey ||
+                "نفسيالحروف" in combinedRuleKey ||
+                "تصحيفثناي" in combinedRuleKey ||
+                "نفسالحروفتماما" in combinedRuleKey -> LetterConstraintKind.ANAGRAM_2
+
+            topicKey == "بحرحب" -> LetterConstraintKind.DELETE_ONE_LETTER
+
+            topicKey == "تنقيصحرف" ||
+                topicKey == "حذفحرف" ||
+                topicKey == "نقصحرف" ||
+                "حذفحرفواحد" in combinedRuleKey ||
+                "ينقصهاحرفواحد" in combinedRuleKey ||
+                "الفرقحرفواحدمحذوف" in combinedRuleKey -> LetterConstraintKind.DELETE_ONE_LETTER
+
+            topicKey == "تغييرحرف" ||
+                topicKey == "تغيرحرف" ||
+                topicKey == "ابدالحرف" ||
+                "تغييرحرفواحد" in combinedRuleKey ||
+                "تختلفانفيحرفواحد" in combinedRuleKey -> LetterConstraintKind.SUBSTITUTE_ONE_LETTER
+
+            topicKey == "تشابك" ||
+                "تداخلحروف" in combinedRuleKey ||
+                "دمجبالتناوب" in combinedRuleKey -> LetterConstraintKind.INTERLEAVE
+
+            else -> null
         }
     }
 
     fun normalizeTopicName(rawTopic: String): String {
         val trimmed = rawTopic.trim()
-        return findByName(trimmed)?.name ?: trimmed.ifEmpty { "عام" }
+        return trimmed.ifEmpty { "عام" }
     }
 
-    private fun normalizeTopicKey(text: String): String {
+    private fun normalizeKey(text: String): String {
         return text
             .replace('أ', 'ا')
             .replace('إ', 'ا')

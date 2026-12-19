@@ -1,10 +1,12 @@
 package com.example.domain.usecase
 
-import com.example.domain.model.ArabicPuzzleCatalog
+import com.example.domain.model.ArabicLetterRuleMatcher
+import com.example.domain.model.LetterConstraintKind
 
 data class LetterValidationResult(
     val isValid: Boolean,
     val reason: String = "",
+    val applied: Boolean = false,
 )
 
 class ArabicLetterValidator {
@@ -24,24 +26,39 @@ class ArabicLetterValidator {
         return sb.toString()
     }
 
+    fun shouldValidate(
+        topic: String,
+        topicRuleText: String = "",
+        explicitRuleKey: String = "",
+    ): Boolean {
+        return ArabicLetterRuleMatcher.detectConstraint(topic, topicRuleText, explicitRuleKey) != null
+    }
+
     fun validate(
         topic: String,
         answer: String,
         checkField: String = "",
+        topicRuleText: String = "",
+        explicitRuleKey: String = "",
     ): LetterValidationResult {
-        val canonicalTopic = ArabicPuzzleCatalog.normalizeTopicName(topic)
+        val constraint = ArabicLetterRuleMatcher.detectConstraint(
+            topic = topic,
+            ruleText = topicRuleText,
+            explicitRuleKey = explicitRuleKey,
+        ) ?: return LetterValidationResult(isValid = true, applied = false)
+
         val rawAnswer = answer.trim()
         if (rawAnswer.isEmpty()) {
-            return LetterValidationResult(false, "الإجابة فارغة")
+            return LetterValidationResult(isValid = false, reason = "الإجابة فارغة", applied = true)
         }
 
-        return when (canonicalTopic) {
-            "بحر حرب" -> validateAnagram(rawAnswer, expectedWordCount = 2)
-            "بحر حرب حبر" -> validateAnagram(rawAnswer, expectedWordCount = 3)
-            "بحر حب", "تنقيص حرف" -> validateOneLetterDeletion(rawAnswer, strictWordPair = canonicalTopic == "بحر حب")
-            "تغيير حرف" -> validateOneLetterSubstitution(rawAnswer)
-            "تشابك" -> validateInterleave(rawAnswer, checkField)
-            else -> LetterValidationResult(true)
+        val strictPair = topic.contains("بحر حب") || topicRuleText.contains("كلمتين")
+        return when (constraint) {
+            LetterConstraintKind.ANAGRAM_2 -> validateAnagram(rawAnswer, expectedWordCount = 2)
+            LetterConstraintKind.ANAGRAM_3 -> validateAnagram(rawAnswer, expectedWordCount = 3)
+            LetterConstraintKind.DELETE_ONE_LETTER -> validateOneLetterDeletion(rawAnswer, strictWordPair = strictPair)
+            LetterConstraintKind.SUBSTITUTE_ONE_LETTER -> validateOneLetterSubstitution(rawAnswer)
+            LetterConstraintKind.INTERLEAVE -> validateInterleave(rawAnswer, checkField)
         }
     }
 
@@ -62,12 +79,14 @@ class ArabicLetterValidator {
             return LetterValidationResult(
                 isValid = false,
                 reason = "يتطلب هذا النوع $expectedWordCount كلمات مفصولة بـ /، والمُرجع يحتوي على ${words.size}",
+                applied = true,
             )
         }
         if (words.distinct().size != words.size) {
             return LetterValidationResult(
                 isValid = false,
                 reason = "يجب أن يختلف ترتيب الحروف بين الكلمات دون تكرار نفس الكلمة",
+                applied = true,
             )
         }
         val baseSignature = words[0].toCharArray().sorted()
@@ -76,10 +95,11 @@ class ArabicLetterValidator {
                 return LetterValidationResult(
                     isValid = false,
                     reason = "عدم تطابق عدد أو نوع الحروف بين (${words[0]}) و(${words[i]})",
+                    applied = true,
                 )
             }
         }
-        return LetterValidationResult(true)
+        return LetterValidationResult(isValid = true, applied = true)
     }
 
     private fun validateOneLetterDeletion(answer: String, strictWordPair: Boolean): LetterValidationResult {
@@ -88,17 +108,18 @@ class ArabicLetterValidator {
             return if (strictWordPair) {
                 LetterValidationResult(
                     isValid = false,
-                    reason = "يتطلب نوع «بحر حب» كلمتين مفصولتين بـ /",
+                    reason = "يتطلب هذا النوع كلمتين مفصولتين بـ /",
+                    applied = true,
                 )
             } else {
-                // Visual or single-missing-word puzzle like «تنقيص حرف»
-                LetterValidationResult(true)
+                LetterValidationResult(isValid = true, applied = true)
             }
         }
         if (words.size > 2) {
             return LetterValidationResult(
                 isValid = false,
                 reason = "يتطلب هذا النوع كلمتين فقط والفرق بينهما حرف واحد محذوف",
+                applied = true,
             )
         }
         val first = words[0]
@@ -108,6 +129,7 @@ class ArabicLetterValidator {
             return LetterValidationResult(
                 isValid = false,
                 reason = "طول (${longer})=${longer.length} وطول (${shorter})=${shorter.length}؛ يجب أن يكون الفرق حرفاً واحداً محذوفاً فقط",
+                applied = true,
             )
         }
         val remaining = longer.toMutableList()
@@ -116,10 +138,11 @@ class ArabicLetterValidator {
                 return LetterValidationResult(
                     isValid = false,
                     reason = "الكلمة (${shorter}) لا تتكون من حروف (${longer}) بعد حذف حرف واحد فقط",
+                    applied = true,
                 )
             }
         }
-        return LetterValidationResult(true)
+        return LetterValidationResult(isValid = true, applied = true)
     }
 
     private fun validateOneLetterSubstitution(answer: String): LetterValidationResult {
@@ -127,7 +150,8 @@ class ArabicLetterValidator {
         if (words.size != 2) {
             return LetterValidationResult(
                 isValid = false,
-                reason = "يتطلب نوع «تغيير حرف» كلمتين مفصولتين بـ /",
+                reason = "يتطلب هذا النوع كلمتين مفصولتين بـ /",
+                applied = true,
             )
         }
         val first = words[0]
@@ -135,7 +159,8 @@ class ArabicLetterValidator {
         if (first.length != second.length) {
             return LetterValidationResult(
                 isValid = false,
-                reason = "يجب أن يتطابق طول الكلمتين تماماً في «تغيير حرف» (${first.length} مقابل ${second.length})",
+                reason = "يجب أن يتطابق طول الكلمتين تماماً (${first.length} مقابل ${second.length})",
+                applied = true,
             )
         }
         val diffCount = first.indices.count { first[it] != second[it] }
@@ -143,22 +168,24 @@ class ArabicLetterValidator {
             return LetterValidationResult(
                 isValid = false,
                 reason = "عدد الحروف المختلفة بين (${first}) و(${second}) هو $diffCount، ويجب أن يختلف حرف واحد فقط",
+                applied = true,
             )
         }
-        return LetterValidationResult(true)
+        return LetterValidationResult(isValid = true, applied = true)
     }
 
     private fun validateInterleave(answer: String, checkField: String): LetterValidationResult {
         val cleanAnswer = normalizeArabicForLetterMath(answer)
         if (cleanAnswer.isEmpty()) {
-            return LetterValidationResult(false, "إجابة تشابك فارغة")
+            return LetterValidationResult(isValid = false, reason = "إجابة تشابك فارغة", applied = true)
         }
-        val intermediatePair = extractIntermediatePair(checkField) ?: return LetterValidationResult(true)
+        val intermediatePair = extractIntermediatePair(checkField) ?: return LetterValidationResult(isValid = true, applied = true)
         val (wordA, wordB) = intermediatePair
         if (wordA.length + wordB.length != cleanAnswer.length) {
             return LetterValidationResult(
                 isValid = false,
                 reason = "طول ناتج تشابك (${cleanAnswer}) لا يساوي مجموع طولي الوسيطتين (${wordA} + ${wordB})",
+                applied = true,
             )
         }
 
@@ -168,9 +195,10 @@ class ArabicLetterValidator {
             return LetterValidationResult(
                 isValid = false,
                 reason = "دمج (${wordA}) و(${wordB}) بالتناوب يعطي ($interleaveAB) أو ($interleaveBA) وليس ($cleanAnswer)",
+                applied = true,
             )
         }
-        return LetterValidationResult(true)
+        return LetterValidationResult(isValid = true, applied = true)
     }
 
     private fun extractIntermediatePair(checkField: String): Pair<String, String>? {

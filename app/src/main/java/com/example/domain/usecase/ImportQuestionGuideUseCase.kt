@@ -2,16 +2,28 @@ package com.example.domain.usecase
 
 import com.example.domain.model.LearnedTopic
 
+data class ImportedGuidePack(
+    val packName: String,
+    val systemInstruction: String = "",
+    val topics: List<LearnedTopic> = emptyList(),
+)
+
 class ImportQuestionGuideUseCase {
 
     fun parse(rawContent: String, fallbackTitle: String = "دليل مخصص"): List<LearnedTopic> {
+        return parsePack(rawContent, fallbackTitle).topics
+    }
+
+    fun parsePack(rawContent: String, fallbackTitle: String = "دليل مخصص"): ImportedGuidePack {
         val text = rawContent.trim()
-        if (text.isEmpty()) return emptyList()
+        if (text.isEmpty()) {
+            return ImportedGuidePack(packName = fallbackTitle)
+        }
 
-        // 1. Try pure-Kotlin JSON parser first
-        parseJson(text)?.let { if (it.isNotEmpty()) return it }
+        parseJsonPack(text, fallbackTitle)?.let { pack ->
+            if (pack.topics.isNotEmpty() || pack.systemInstruction.isNotBlank()) return pack
+        }
 
-        // 2. Parse Markdown headings or delimited lines (Topic: patterns / Topic | patterns / Topic - patterns)
         val parsed = linkedMapOf<String, MutableList<String>>()
         var currentHeading: String? = null
 
@@ -69,7 +81,7 @@ class ImportQuestionGuideUseCase {
                 }
             }
 
-        return parsed.entries
+        val topics = parsed.entries
             .filter { it.key.isNotBlank() }
             .map { (name, patterns) ->
                 LearnedTopic(
@@ -79,26 +91,47 @@ class ImportQuestionGuideUseCase {
                     fromFile = true,
                 )
             }
+        return ImportedGuidePack(
+            packName = fallbackTitle,
+            topics = topics,
+        )
     }
 
-    private fun parseJson(text: String): List<LearnedTopic>? {
+    private fun parseJsonPack(text: String, fallbackTitle: String): ImportedGuidePack? {
         if (!text.startsWith("[") && !text.startsWith("{")) return null
         return try {
             val parsed = SimpleJsonParser(text).parseValue()
             when (parsed) {
-                is List<*> -> parseJsonList(parsed)
+                is List<*> -> ImportedGuidePack(
+                    packName = fallbackTitle,
+                    topics = parseJsonList(parsed),
+                )
+
                 is Map<*, *> -> {
-                    val nestedList = (parsed["types"] ?: parsed["topics"] ?: parsed["categories"] ?: parsed["questions"]) as? List<*>
-                    if (nestedList != null) {
+                    val packName = listOf("packName", "guideName", "name", "title", "domain")
+                        .firstNotNullOfOrNull { k -> parsed[k]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
+                        ?: fallbackTitle
+                    val instruction = listOf("systemInstruction", "instruction", "instructions", "prompt", "context")
+                        .firstNotNullOfOrNull { k -> parsed[k]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
+                        .orEmpty()
+                    val nestedList = (parsed["types"] ?: parsed["topics"] ?: parsed["categories"] ?: parsed["questions"] ?: parsed["items"]) as? List<*>
+                    val topics = if (nestedList != null) {
                         parseJsonList(nestedList)
                     } else {
+                        val reserved = setOf("packName", "guideName", "name", "title", "domain", "systemInstruction", "instruction", "instructions", "prompt", "context")
                         parsed.entries.mapNotNull { (k, v) ->
                             val key = k?.toString()?.trim().orEmpty()
-                            if (key.isEmpty()) null
+                            if (key.isEmpty() || key in reserved) null
                             else LearnedTopic(name = key, patterns = extractPatterns(v), fromFile = true)
                         }
                     }
+                    ImportedGuidePack(
+                        packName = packName,
+                        systemInstruction = instruction,
+                        topics = topics,
+                    )
                 }
+
                 else -> null
             }
         } catch (_: Exception) {
@@ -113,13 +146,32 @@ class ImportQuestionGuideUseCase {
                     val name = listOf("name", "topic", "type", "title")
                         .firstNotNullOfOrNull { key -> item[key]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
                         ?: return@mapNotNull null
-                    val rawPatterns = item["patterns"] ?: item["examples"] ?: item["how_asked"] ?: item["description"] ?: item["questions"]
+                    val rawPatterns = item["patterns"] ?: item["examples"] ?: item["how_asked"] ?: item["questions"]
+                    val description = listOf("rule", "description", "instructions", "hint")
+                        .firstNotNullOfOrNull { key -> item[key]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
+                        .orEmpty()
+                    val answerFormat = listOf("answerFormat", "answer_format", "format")
+                        .firstNotNullOfOrNull { key -> item[key]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
+                        .orEmpty()
+                    val letterRule = listOf("letterRule", "letter_rule", "validator")
+                        .firstNotNullOfOrNull { key -> item[key]?.toString()?.trim()?.takeIf { it.isNotEmpty() } }
+                        .orEmpty()
+                    val combinedPatterns = buildList {
+                        addAll(extractPatterns(rawPatterns))
+                        if (description.isNotEmpty() && isEmpty()) {
+                            add(description)
+                        }
+                    }
                     LearnedTopic(
                         name = name,
-                        patterns = extractPatterns(rawPatterns),
+                        patterns = combinedPatterns.distinct(),
                         fromFile = true,
+                        description = description,
+                        answerFormat = answerFormat,
+                        letterRule = letterRule,
                     )
                 }
+
                 is String -> item.trim().takeIf { it.isNotEmpty() }?.let { LearnedTopic(name = it, fromFile = true) }
                 else -> null
             }
@@ -151,7 +203,7 @@ class ImportQuestionGuideUseCase {
         }
 
         private fun parseObject(): Map<String, Any?> {
-            pos++ // '{'
+            pos++
             val map = linkedMapOf<String, Any?>()
             skipWhitespace()
             if (pos < src.length && src[pos] == '}') {
@@ -177,7 +229,7 @@ class ImportQuestionGuideUseCase {
         }
 
         private fun parseArray(): List<Any?> {
-            pos++ // '['
+            pos++
             val list = mutableListOf<Any?>()
             skipWhitespace()
             if (pos < src.length && src[pos] == ']') {

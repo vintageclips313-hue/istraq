@@ -18,6 +18,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -43,6 +45,7 @@ class OverlayController(
     private val onCopyClick: (String) -> Unit,
     private val onApproveClick: () -> Unit,
     private val onRejectClick: () -> Unit,
+    private val onAlternativeClick: (String) -> Unit,
     private val onToggleHamzaClick: () -> Unit,
     private val onScreenshotClick: () -> Unit,
 ) {
@@ -57,13 +60,18 @@ class OverlayController(
         ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
 
     private var pillView: LinearLayout? = null
+    private var pillParams: WindowManager.LayoutParams? = null
     private var pillBackground: GradientDrawable? = null
+    private var micSection: LinearLayout? = null
     private var statusDot: View? = null
+    private var micIconView: ImageView? = null
     private var pillLabel: TextView? = null
-    private var pillVisionButton: TextView? = null
+    private var pillDivider: View? = null
+    private var pillVisionButton: LinearLayout? = null
     private var barsContainer: LinearLayout? = null
     private val waveBars = mutableListOf<View>()
     private var pulseAnimator: ObjectAnimator? = null
+    private var showScreenshotButton: Boolean = true
 
     private var resultCardView: LinearLayout? = null
     private var topicBadge: TextView? = null
@@ -72,6 +80,9 @@ class OverlayController(
     private var screenshotBtn: TextView? = null
     private var correctionBanner: TextView? = null
     private var answerTextView: TextView? = null
+    private var heardTextView: TextView? = null
+    private var alternativesScroll: HorizontalScrollView? = null
+    private var alternativesContainer: LinearLayout? = null
     private var feedbackRow: LinearLayout? = null
     private var actionsRow: LinearLayout? = null
 
@@ -111,17 +122,30 @@ class OverlayController(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    fun setShowScreenshotButton(visible: Boolean) {
+        showScreenshotButton = visible
+        applySplitVisibility()
+    }
+
+    private fun applySplitVisibility() {
+        val showSplit = showScreenshotButton && currentState == PillState.IDLE
+        pillDivider?.visibility = if (showSplit) View.VISIBLE else View.GONE
+        pillVisionButton?.visibility = if (showSplit) View.VISIBLE else View.GONE
+        screenshotBtn?.visibility = if (showScreenshotButton) View.VISIBLE else View.GONE
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun showPill() {
         if (pillView != null) {
             pillView?.visibility = View.VISIBLE
+            applySplitVisibility()
             return
         }
 
         val bg = GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
-            setColor(0xEB09090B.toInt())
-            setStroke(dp(1), 0x80D4AF37.toInt())
+            setColor(0xF009090B.toInt())
+            setStroke(dp(1), 0x99D4AF37.toInt())
         }
         pillBackground = bg
 
@@ -130,9 +154,19 @@ class OverlayController(
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             background = bg
-            setPadding(dp(14), dp(8), dp(14), dp(8))
             elevation = dp(10).toFloat()
         }
+
+        // First half: Microphone section
+        val micHalf = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            minimumWidth = dp(48)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            contentDescription = context.getString(R.string.pill_idle)
+        }
+        micSection = micHalf
 
         val dotBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -140,12 +174,21 @@ class OverlayController(
         }
         val dot = View(context).apply {
             background = dotBg
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                marginEnd = dp(6)
             }
         }
         statusDot = dot
-        root.addView(dot)
+        micHalf.addView(dot)
+
+        val micIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_pill_mic)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(5)
+            }
+        }
+        micIconView = micIcon
+        micHalf.addView(micIcon)
 
         val bars = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -155,7 +198,7 @@ class OverlayController(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(20)
             ).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
         }
         waveBars.clear()
@@ -173,31 +216,45 @@ class OverlayController(
             bars.addView(bar)
         }
         barsContainer = bars
-        root.addView(bars)
+        micHalf.addView(bars)
 
         val label = TextView(context).apply {
             text = context.getString(R.string.pill_idle)
             setTextColor(0xFFF6F2E9.toInt())
-            textSize = 15f
+            textSize = 14f
             typeface = camelBold
-            minHeight = dp(36)
             gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
         }
         pillLabel = label
-        root.addView(label)
+        micHalf.addView(label)
 
-        val visionBtn = TextView(context).apply {
-            text = "📷"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            minWidth = dp(48)
-            minHeight = dp(48)
-            setPadding(dp(8), dp(4), dp(4), dp(4))
-            contentDescription = context.getString(R.string.action_screenshot)
-            setOnClickListener { onScreenshotClick() }
+        root.addView(micHalf)
+
+        // Thin vertical gold divider
+        val divider = View(context).apply {
+            setBackgroundColor(0x99D4AF37.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(26))
         }
-        pillVisionButton = visionBtn
-        root.addView(visionBtn)
+        pillDivider = divider
+        root.addView(divider)
+
+        // Second half: Screenshot Vision section
+        val visionHalf = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            contentDescription = context.getString(R.string.action_screenshot)
+        }
+        val camIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_pill_screenshot)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        }
+        visionHalf.addView(camIcon)
+        pillVisionButton = visionHalf
+        root.addView(visionHalf)
 
         val metrics = context.resources.displayMetrics
         val params = WindowManager.LayoutParams(
@@ -208,10 +265,33 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.widthPixels - dp(190)
+            x = metrics.widthPixels - dp(140)
             y = (metrics.heightPixels * 0.34f).toInt()
         }
+        pillParams = params
 
+        attachDragAndTap(micHalf, root, params, metrics.widthPixels, metrics.heightPixels) {
+            onPillClick()
+        }
+        attachDragAndTap(visionHalf, root, params, metrics.widthPixels, metrics.heightPixels) {
+            onScreenshotClick()
+        }
+
+        pillView = root
+        runCatching { windowManager.addView(root, params) }
+        setPillState(PillState.IDLE)
+        scheduleDim()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragAndTap(
+        target: View,
+        pillRoot: View,
+        params: WindowManager.LayoutParams,
+        screenWidth: Int,
+        screenHeight: Int,
+        onTap: () -> Unit,
+    ) {
         val touchSlop = dp(10)
         var initialX = 0
         var initialY = 0
@@ -219,11 +299,11 @@ class OverlayController(
         var initialTouchY = 0f
         var isDragging = false
 
-        root.setOnTouchListener { _, event ->
+        target.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     mainHandler.removeCallbacks(dimRunnable)
-                    root.animate().alpha(1f).setDuration(100L).start()
+                    pillRoot.animate().alpha(1f).setDuration(100L).start()
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
@@ -239,20 +319,20 @@ class OverlayController(
                         isDragging = true
                     }
                     if (isDragging) {
-                        val maxX = (metrics.widthPixels - root.width).coerceAtLeast(0)
-                        val maxY = (metrics.heightPixels - root.height - dp(24)).coerceAtLeast(0)
+                        val maxX = (screenWidth - pillRoot.width).coerceAtLeast(0)
+                        val maxY = (screenHeight - pillRoot.height - dp(24)).coerceAtLeast(0)
                         params.x = (initialX + dx).coerceIn(0, maxX)
                         params.y = (initialY + dy).coerceIn(dp(24), maxY)
-                        runCatching { windowManager.updateViewLayout(root, params) }
+                        runCatching { windowManager.updateViewLayout(pillRoot, params) }
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
-                        snapToEdge(root, params)
-                    } else {
-                        onPillClick()
+                        snapToEdge(pillRoot, params)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        onTap()
                     }
                     scheduleDim()
                     true
@@ -261,16 +341,11 @@ class OverlayController(
                 else -> false
             }
         }
-
-        pillView = root
-        runCatching { windowManager.addView(root, params) }
-        setPillState(PillState.IDLE)
-        scheduleDim()
     }
 
     private fun snapToEdge(view: View, params: WindowManager.LayoutParams) {
         val screenWidth = context.resources.displayMetrics.widthPixels
-        val viewWidth = view.width.coerceAtLeast(dp(120))
+        val viewWidth = view.width.coerceAtLeast(dp(100))
         val targetX = if (params.x + viewWidth / 2 < screenWidth / 2) {
             dp(13)
         } else {
@@ -310,22 +385,22 @@ class OverlayController(
         val bg = pillBackground ?: return
         val dot = statusDot ?: return
         val dotBg = dot.background as? GradientDrawable
+        val micIcon = micIconView
         val bars = barsContainer ?: return
         val label = pillLabel ?: return
-        val visionBtn = pillVisionButton
 
         pillView?.animate()?.alpha(1f)?.setDuration(120L)?.start()
 
         when (state) {
             PillState.IDLE -> {
-                bg.setColor(0xEB09090B.toInt())
-                bg.setStroke(dp(1), 0x80D4AF37.toInt())
+                bg.setColor(0xF009090B.toInt())
+                bg.setStroke(dp(1), 0x99D4AF37.toInt())
                 dotBg?.setColor(0xFFD4AF37.toInt())
-                label.setTextColor(0xFFF6F2E9.toInt())
                 dot.visibility = View.VISIBLE
+                micIcon?.visibility = View.VISIBLE
                 bars.visibility = View.GONE
-                visionBtn?.visibility = View.VISIBLE
-                label.text = context.getString(R.string.pill_idle)
+                label.visibility = View.GONE
+                applySplitVisibility()
                 scheduleDim()
             }
 
@@ -334,10 +409,12 @@ class OverlayController(
                 bg.setColor(0xF22B1115.toInt())
                 bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
                 dot.visibility = View.GONE
+                micIcon?.visibility = View.GONE
                 bars.visibility = View.VISIBLE
-                visionBtn?.visibility = View.GONE
+                label.visibility = View.VISIBLE
                 label.text = context.getString(R.string.pill_recording)
                 label.setTextColor(0xFFFEE2E2.toInt())
+                applySplitVisibility()
                 mainHandler.post(waveRunnable)
             }
 
@@ -346,10 +423,12 @@ class OverlayController(
                 bg.setColor(0xF22B1115.toInt())
                 bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
                 dot.visibility = View.GONE
+                micIcon?.visibility = View.GONE
                 bars.visibility = View.VISIBLE
-                visionBtn?.visibility = View.GONE
+                label.visibility = View.VISIBLE
                 label.text = context.getString(R.string.pill_correction_recording)
                 label.setTextColor(0xFFFEE2E2.toInt())
+                applySplitVisibility()
                 mainHandler.post(waveRunnable)
             }
 
@@ -358,11 +437,13 @@ class OverlayController(
                 bg.setColor(0xEE1F1A0E.toInt())
                 bg.setStroke(dp(1), 0x99D4AF37.toInt())
                 dotBg?.setColor(0xFFF5D77F.toInt())
-                label.setTextColor(0xFFF5D77F.toInt())
                 dot.visibility = View.VISIBLE
+                micIcon?.visibility = View.GONE
                 bars.visibility = View.GONE
-                visionBtn?.visibility = View.GONE
+                label.visibility = View.VISIBLE
+                label.setTextColor(0xFFF5D77F.toInt())
                 label.text = context.getString(R.string.pill_sending)
+                applySplitVisibility()
                 pulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f, 1f).apply {
                     duration = 500L
                     repeatCount = ValueAnimator.INFINITE
@@ -396,6 +477,8 @@ class OverlayController(
             text = "انطق الجواب الصحيح فقط..."
             setTextColor(0xFFD4AF37.toInt())
         }
+        heardTextView?.visibility = View.GONE
+        alternativesScroll?.visibility = View.GONE
         feedbackRow?.visibility = View.GONE
         actionsRow?.visibility = View.GONE
 
@@ -424,6 +507,8 @@ class OverlayController(
             text = "تم التعلّم: $correctAnswer"
             setTextColor(0xFF34D399.toInt())
         }
+        heardTextView?.visibility = View.GONE
+        alternativesScroll?.visibility = View.GONE
         feedbackRow?.visibility = View.GONE
         actionsRow?.visibility = View.GONE
 
@@ -436,6 +521,8 @@ class OverlayController(
     fun showResult(
         answer: String,
         topic: String,
+        heard: String = "",
+        alternatives: List<String> = emptyList(),
         elapsedMs: Long,
         isError: Boolean,
         removeHamza: Boolean,
@@ -467,14 +554,24 @@ class OverlayController(
         }
 
         updateHamzaChipStyle(removeHamza)
+        screenshotBtn?.visibility = if (showScreenshotButton) View.VISIBLE else View.GONE
 
         correctionBanner?.visibility = View.GONE
         answerTextView?.apply {
             text = answer
-            setTextColor(
-                if (isError) 0xFFEF4444.toInt() else 0xFFF6F2E9.toInt()
-            )
+            setTextColor(if (isError) 0xFFEF4444.toInt() else 0xFFF6F2E9.toInt())
         }
+
+        if (!isError && heard.isNotBlank()) {
+            heardTextView?.apply {
+                text = "المسموع: $heard"
+                visibility = View.VISIBLE
+            }
+        } else {
+            heardTextView?.visibility = View.GONE
+        }
+
+        renderAlternatives(if (isError) emptyList() else alternatives)
 
         feedbackRow?.visibility = if (isError) View.GONE else View.VISIBLE
         actionsRow?.visibility = View.VISIBLE
@@ -490,11 +587,63 @@ class OverlayController(
             .start()
     }
 
-    fun updateDisplayedAnswerOnly(updatedAnswer: String, removeHamza: Boolean) {
+    private fun renderAlternatives(alternatives: List<String>) {
+        val container = alternativesContainer ?: return
+        val scroll = alternativesScroll ?: return
+        container.removeAllViews()
+        if (alternatives.isEmpty()) {
+            scroll.visibility = View.GONE
+            return
+        }
+        val labelPrefix = TextView(context).apply {
+            text = "بدائل:"
+            textSize = 12f
+            typeface = secondaryTypeface
+            setTextColor(0xFF9E998E.toInt())
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, dp(8), 0)
+        }
+        container.addView(labelPrefix)
+
+        alternatives.forEach { alt ->
+            val chip = TextView(context).apply {
+                text = alt
+                textSize = 13f
+                typeface = camelBold
+                setTextColor(0xFFD4AF37.toInt())
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(0xFF1A1A1F.toInt())
+                    setStroke(dp(1), 0x66D4AF37.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener { onAlternativeClick(alt) }
+            }
+            container.addView(chip)
+        }
+        scroll.visibility = View.VISIBLE
+    }
+
+    fun updateDisplayedAnswerOnly(
+        updatedAnswer: String,
+        removeHamza: Boolean,
+        updatedAlternatives: List<String>? = null,
+    ) {
         currentDisplayedAnswer = updatedAnswer
         currentRemoveHamza = removeHamza
         answerTextView?.text = updatedAnswer
         updateHamzaChipStyle(removeHamza)
+        if (updatedAlternatives != null) {
+            renderAlternatives(updatedAlternatives)
+        }
     }
 
     fun hideResult() {
@@ -534,7 +683,7 @@ class OverlayController(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(20), dp(14), dp(20), dp(16))
+            setPadding(dp(18), dp(14), dp(18), dp(16))
             elevation = dp(14).toFloat()
             visibility = View.GONE
         }
@@ -551,6 +700,8 @@ class OverlayController(
         val tBadge = TextView(context).apply {
             textSize = 13.5f
             typeface = camelRegular
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(10), dp(5), dp(10), dp(5))
         }
         topicBadge = tBadge
@@ -578,7 +729,7 @@ class OverlayController(
         headerRow.addView(hChip)
 
         val sBtn = TextView(context).apply {
-            text = "📷 ${context.getString(R.string.action_screenshot)}"
+            text = context.getString(R.string.action_screenshot)
             textSize = 12.5f
             typeface = camelBold
             setTextColor(0xFFD4AF37.toInt())
@@ -618,14 +769,14 @@ class OverlayController(
         correctionBanner = banner
         card.addView(banner)
 
-        val maxScrollHeight = (metrics.heightPixels * 0.24f).toInt().coerceAtLeast(dp(96))
+        val maxScrollHeight = (metrics.heightPixels * 0.22f).toInt().coerceAtLeast(dp(90))
         val scrollWrapper = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(10)
-                bottomMargin = dp(14)
+                bottomMargin = dp(8)
             }
         }
         val scrollView = object : ScrollView(context) {
@@ -636,9 +787,9 @@ class OverlayController(
         }
 
         val answerView = TextView(context).apply {
-            textSize = 25f
+            textSize = 24f
             typeface = camelBold
-            setLineSpacing(dp(6).toFloat(), 1.12f)
+            setLineSpacing(dp(5).toFloat(), 1.12f)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -648,6 +799,43 @@ class OverlayController(
         scrollView.addView(answerView)
         scrollWrapper.addView(scrollView)
         card.addView(scrollWrapper)
+
+        val heardView = TextView(context).apply {
+            textSize = 12.5f
+            typeface = secondaryTypeface
+            setTextColor(0xFF9E998E.toInt())
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        heardTextView = heardView
+        card.addView(heardView)
+
+        val altScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val altContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        altScroll.addView(altContainer)
+        alternativesScroll = altScroll
+        alternativesContainer = altContainer
+        card.addView(altScroll)
 
         val fbRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL

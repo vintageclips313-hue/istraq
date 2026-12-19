@@ -1,5 +1,155 @@
 package com.example.domain.model
 
+enum class AiProvider(
+    val prefValue: String,
+    val displayNameAr: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val suggestedModels: List<String>,
+    val supportsDirectAudio: Boolean,
+    val supportsVision: Boolean,
+    val supportsWebSearch: Boolean,
+    val supportsModelsFetch: Boolean,
+) {
+    GEMINI(
+        prefValue = "GEMINI",
+        displayNameAr = "Gemini",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        defaultModel = "gemini-4-hydrogen",
+        suggestedModels = listOf(
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+        ),
+        supportsDirectAudio = true,
+        supportsVision = true,
+        supportsWebSearch = true,
+        supportsModelsFetch = true,
+    ),
+    OPENAI(
+        prefValue = "OPENAI",
+        displayNameAr = "OpenAI",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o-mini",
+        suggestedModels = listOf(
+            "gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4.1-mini",
+            "gpt-4.1",
+            "o4-mini",
+        ),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+    ),
+    OPENROUTER(
+        prefValue = "OPENROUTER",
+        displayNameAr = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "openai/gpt-4o-mini",
+        suggestedModels = listOf(
+            "openai/gpt-4o-mini",
+            "anthropic/claude-sonnet-4",
+            "google/gemini-3.5-flash-lite",
+            "meta-llama/llama-4-scout",
+        ),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+    ),
+    GROQ(
+        prefValue = "GROQ",
+        displayNameAr = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        defaultModel = "llama-3.3-70b-versatile",
+        suggestedModels = listOf(
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+        ),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+    ),
+    ANTHROPIC(
+        prefValue = "ANTHROPIC",
+        displayNameAr = "Anthropic",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultModel = "claude-sonnet-4-20250514",
+        suggestedModels = listOf(
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-haiku-latest",
+        ),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = false,
+    ),
+    CUSTOM(
+        prefValue = "CUSTOM",
+        displayNameAr = "مخصّص",
+        defaultBaseUrl = "",
+        defaultModel = "gpt-4o-mini",
+        suggestedModels = listOf("gpt-4o-mini", "llama-3.3-70b-instruct"),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+    );
+
+    companion object {
+        fun fromPref(value: String?): AiProvider {
+            val clean = value?.trim().orEmpty()
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: GEMINI
+        }
+    }
+}
+
+enum class VoiceInputMode(
+    val prefValue: String,
+    val labelAr: String,
+    val subtitleAr: String,
+) {
+    STT_FIRST(
+        prefValue = "STT_FIRST",
+        labelAr = "تحويل الصوت إلى نص أولاً (STT)",
+        subtitleAr = "تفريغ الكلام بالعربية ثم إرساله نصياً لأي مزوّد",
+    ),
+    DIRECT_AUDIO(
+        prefValue = "DIRECT_AUDIO",
+        labelAr = "إرسال الصوت مباشرة",
+        subtitleAr = "إرسال الملف الصوتي مباشرة للمزوّدين الداعمين كـ Gemini",
+    );
+
+    companion object {
+        fun fromPref(value: String?): VoiceInputMode {
+            val clean = value?.trim().orEmpty()
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: DIRECT_AUDIO
+        }
+    }
+}
+
+enum class ScreenCaptureMode(
+    val prefValue: String,
+    val labelAr: String,
+) {
+    AUTO_ACCESSIBILITY_FIRST("AUTO_ACCESSIBILITY", "تسهيل الوصول أولاً (بدون نافذة تأكيد)"),
+    ONE_SHOT_MEDIA_PROJECTION("MEDIA_PROJECTION", "مشاركة الشاشة لمرة واحدة");
+
+    companion object {
+        fun fromPref(value: String?): ScreenCaptureMode {
+            val clean = value?.trim().orEmpty()
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) }
+                ?: AUTO_ACCESSIBILITY_FIRST
+        }
+    }
+}
+
 enum class ThinkingMode(val prefValue: String, val labelAr: String) {
     FAST("FAST", "سريع LOW"),
     MEDIUM("MEDIUM", "دقيق MEDIUM"),
@@ -37,6 +187,9 @@ data class LearnedTopic(
     val patterns: List<String> = emptyList(),
     val hitCount: Int = 0,
     val fromFile: Boolean = false,
+    val description: String = "",
+    val answerFormat: String = "",
+    val letterRule: String = "",
 )
 
 data class LearnedExample(
@@ -45,9 +198,16 @@ data class LearnedExample(
     val topic: String,
     val answer: String,
     val wrongAnswer: String = "",
+    val rejectedAnswers: List<String> = emptyList(),
     val isCorrection: Boolean = false,
     val timestamp: Long = 0L,
-)
+) {
+    val allRejected: List<String>
+        get() = (rejectedAnswers + wrongAnswer)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != answer.trim() }
+            .distinct()
+}
 
 data class TopicStyle(
     val topic: String,
@@ -56,8 +216,13 @@ data class TopicStyle(
 
 data class PreferencesSnapshot(
     val removeHamza: Boolean = false,
-    val apiKey: String = "",
-    val modelName: String = DEFAULT_MODEL,
+    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val providerApiKeys: Map<AiProvider, String> = emptyMap(),
+    val providerModels: Map<AiProvider, String> = emptyMap(),
+    val customBaseUrl: String = "",
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val showScreenshotInPill: Boolean = true,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.AUTO_ACCESSIBILITY_FIRST,
     val manualTopic: String = MODE_AUTO,
     val useGoogleSearch: Boolean = true,
     val thinkingMode: ThinkingMode = ThinkingMode.HIGH,
@@ -66,11 +231,37 @@ data class PreferencesSnapshot(
     val learnedTopics: List<LearnedTopic> = emptyList(),
     val learnedExamples: List<LearnedExample> = emptyList(),
     val importedFileName: String = "",
+    val importedGuideInstruction: String = "",
 ) {
+    val activeApiKey: String
+        get() = providerApiKeys[selectedProvider]?.trim().orEmpty()
+
+    val activeModelName: String
+        get() = providerModels[selectedProvider]?.trim().orEmpty().ifEmpty { selectedProvider.defaultModel }
+
+    val activeBaseUrl: String
+        get() = if (selectedProvider == AiProvider.CUSTOM) customBaseUrl.trim() else selectedProvider.defaultBaseUrl
+
+    val hasImportedGuide: Boolean
+        get() = importedFileName.isNotBlank() || learnedTopics.any { it.fromFile }
+
+    val activeGuidePackLabel: String
+        get() = importedFileName.substringBeforeLast('.').trim()
+
+    fun whisperCredentials(): Pair<AiProvider, String>? {
+        val groqKey = providerApiKeys[AiProvider.GROQ]?.trim().orEmpty()
+        if (groqKey.isNotEmpty()) return AiProvider.GROQ to groqKey
+        val openAiKey = providerApiKeys[AiProvider.OPENAI]?.trim().orEmpty()
+        if (openAiKey.isNotEmpty()) return AiProvider.OPENAI to openAiKey
+        return null
+    }
+
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_MODEL = "gemini-4-hydrogen"
+        const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val MODE_AUTO = "تلقائي"
         const val MAX_HISTORY = 10
+        const val MAX_LEARNED_EXAMPLES = 200
     }
 }
 
@@ -80,6 +271,8 @@ data class VoiceQueryResult(
     val questionPattern: String = "",
     val heard: String = "",
     val check: String = "",
+    val alternatives: List<String> = emptyList(),
+    val rejectedAnswers: List<String> = emptyList(),
     val elapsedMs: Long,
     val isError: Boolean,
 )
@@ -93,6 +286,7 @@ sealed interface AssistantOverlayState {
         val answer: String,
         val topic: String,
         val heard: String = "",
+        val alternatives: List<String> = emptyList(),
         val elapsedMs: Long,
         val isError: Boolean,
     ) : AssistantOverlayState

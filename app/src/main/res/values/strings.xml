@@ -1,15 +1,15 @@
 <resources>
     <string name="app_name">استراق</string>
     <string name="hero_subtitle">ISTRAQ • ADAPTIVE LIVE AI</string>
-    <string name="hero_tagline">مساعد صوتي فائق السرعة لالتقاط الأسئلة فوق البث المباشر</string>
+    <string name="hero_tagline">مساعد صوتي وبصري ذكي • قابل للتخصيص</string>
     <string name="tile_label">استراق</string>
     <string name="tile_subtitle_active">الزر العائم يعمل</string>
     <string name="tile_subtitle_inactive">إيقاف</string>
     <string name="notif_channel_name">الزر العائم - استراق</string>
-    <string name="notif_channel_desc">خدمة المساعد الصوتي العائم فوق التطبيقات</string>
+    <string name="notif_channel_desc">خدمة المساعد الصوتي والبصري العائم فوق التطبيقات</string>
     <string name="notif_title">استراق يعمل فوق التطبيقات</string>
-    <string name="notif_text">اضغط الزر العائم لتسجيل السؤال</string>
-    <string name="pill_idle">🎙️ اسأل</string>
+    <string name="notif_text">اضغط الميكروفون للسؤال أو الكاميرا لالتقاط الشاشة</string>
+    <string name="pill_idle">اسأل</string>
     <string name="pill_recording">إرسال</string>
     <string name="pill_correction_recording">انطق الجواب الصحيح...</string>
     <string name="pill_sending">ثوانٍ...</string>
@@ -30,4 +30,6 @@
     <string name="empty_response_error">لم يتم استلام إجابة</string>
     <string name="vision_permission_denied">تم إلغاء إذن التقاط الشاشة</string>
     <string name="vision_capture_failed">تعذر التقاط صورة الشاشة</string>
+    <string name="accessibility_service_label">استراق - لقطة الشاشة السريعة</string>
+    <string name="accessibility_service_description">يُستخدم لالتقاط لقطة شاشة فورية لمرة واحدة عند الضغط على أيقونة الكاميرا في الزر العائم دون فتح نوافذ تأكيد متكررة.</string>
 </resources>

@@ -23,28 +23,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,13 +41,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,19 +65,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.domain.model.ArabicPuzzleCatalog
+import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
-import com.example.domain.model.LearnedTopic
-import com.example.domain.model.PreferencesSnapshot
+import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.VoiceInputMode
 import com.example.domain.usecase.ManageSessionContextUseCase
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -102,25 +84,43 @@ import java.util.Locale
 @Composable
 fun IstraqDashboardScreen(
     uiState: MainUiState,
+    fetchedModels: List<String>,
+    isFetchingModels: Boolean,
+    connectionTestState: ConnectionTestUiState,
     sessionContextUseCase: ManageSessionContextUseCase,
     snackbarHostState: SnackbarHostState,
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onImportFileClick: () -> Unit,
     onExportMemoryClick: () -> Unit,
     onImportMemoryClick: () -> Unit,
     onSelectMode: (String) -> Unit,
-    onToggleHamza: () -> Unit,
-    onToggleGoogleSearch: () -> Unit,
     onClearLearnedTopics: () -> Unit,
     onUpdateLearnedExample: (LearnedExample) -> Unit,
     onDeleteLearnedExample: (String) -> Unit,
     onClearLearnedExamples: () -> Unit,
     onClearHistory: () -> Unit,
     onCopyHistoryItem: (String) -> Unit,
-    onSaveApiSettings: (String, String, Boolean, ThinkingMode, Boolean) -> Unit,
+    onFetchModels: (AiProvider, String, String) -> Unit,
+    onTestConnection: (AiProvider, String, String, String) -> Unit,
+    onClearConnectionTest: () -> Unit,
+    onSaveAllSettings: (
+        provider: AiProvider,
+        apiKey: String,
+        modelName: String,
+        customBaseUrl: String,
+        voiceInputMode: VoiceInputMode,
+        showScreenshotInPill: Boolean,
+        screenCaptureMode: ScreenCaptureMode,
+        removeHamza: Boolean,
+        useGoogleSearch: Boolean,
+        thinkingMode: ThinkingMode,
+        autoStopOnSilence: Boolean,
+        manualTopic: String,
+    ) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -145,11 +145,11 @@ fun IstraqDashboardScreen(
                         .widthIn(max = 560.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 21.dp, vertical = 13.dp),
-                    verticalArrangement = Arrangement.spacedBy(34.dp),
+                    verticalArrangement = Arrangement.spacedBy(26.dp),
                 ) {
                     HeroHeader(
                         isServiceRunning = uiState.isServiceRunning,
-                        learnedCount = uiState.learnedTopics.size,
+                        learnedCount = uiState.learnedExamples.size,
                         onOpenKnowledge = { showKnowledgeSheet = true },
                         onOpenSettings = { showSettingsSheet = true },
                     )
@@ -160,11 +160,6 @@ fun IstraqDashboardScreen(
                         onStopFloatingClick = onStopFloatingClick,
                         onRequestMicPermission = onRequestMicPermission,
                         onRequestOverlayPermission = onRequestOverlayPermission,
-                        onImportFileClick = onImportFileClick,
-                        onToggleHamza = onToggleHamza,
-                        onToggleGoogleSearch = onToggleGoogleSearch,
-                        onOpenKnowledge = { showKnowledgeSheet = true },
-                        onOpenSettings = { showSettingsSheet = true },
                     )
 
                     LargeHistorySection(
@@ -196,44 +191,23 @@ fun IstraqDashboardScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    LearnedTopicsSheetContent(
+                    KnowledgeMemorySheetContent(
                         learnedTopics = uiState.learnedTopics,
+                        learnedExamples = uiState.learnedExamples,
                         importedFileName = uiState.importedFileName,
                         manualTopic = uiState.manualTopic,
                         sessionContextUseCase = sessionContextUseCase,
-                        onImportFileClick = {
+                        onImportGuideClick = {
                             showKnowledgeSheet = false
                             onImportFileClick()
                         },
-                        onSelectMode = { mode ->
-                            onSelectMode(mode)
-                        },
-                        onClearLearned = {
+                        onClearGuideClick = {
                             onClearLearnedTopics()
                             scope.launch {
-                                snackbarHostState.showSnackbar("تم مسح الأنواع المكتسبة")
+                                snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
                             }
                         },
-                    )
-                }
-            }
-
-            if (showSettingsSheet) {
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { showSettingsSheet = false },
-                    sheetState = sheetState,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    ApiSettingsSheetContent(
-                        currentApiKey = uiState.apiKey,
-                        currentModelName = uiState.modelName,
-                        currentUseGoogleSearch = uiState.useGoogleSearch,
-                        currentThinkingMode = uiState.thinkingMode,
-                        currentAutoStopOnSilence = uiState.autoStopOnSilence,
-                        learnedExamples = uiState.learnedExamples,
-                        sessionContextUseCase = sessionContextUseCase,
+                        onSelectMode = { mode -> onSelectMode(mode) },
                         onExportMemoryClick = onExportMemoryClick,
                         onImportMemoryClick = onImportMemoryClick,
                         onEditExample = { ex -> editingExample = ex },
@@ -249,8 +223,52 @@ fun IstraqDashboardScreen(
                                 snackbarHostState.showSnackbar("تم مسح ذاكرة التعلّم")
                             }
                         },
-                        onSave = { key, model, useSearch, thinkingMode, autoStop ->
-                            onSaveApiSettings(key, model, useSearch, thinkingMode, autoStop)
+                    )
+                }
+            }
+
+            if (showSettingsSheet) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { showSettingsSheet = false },
+                    sheetState = sheetState,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    SettingsSheetContent(
+                        uiState = uiState,
+                        fetchedModels = fetchedModels,
+                        isFetchingModels = isFetchingModels,
+                        connectionTestState = connectionTestState,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onImportGuideClick = {
+                            showSettingsSheet = false
+                            onImportFileClick()
+                        },
+                        onClearGuideClick = {
+                            onClearLearnedTopics()
+                            scope.launch {
+                                snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام")
+                            }
+                        },
+                        onFetchModels = onFetchModels,
+                        onTestConnection = onTestConnection,
+                        onProviderChanged = onClearConnectionTest,
+                        onSave = { provider, key, model, baseUrl, voiceMode, showShot, captureMode, removeHamza, useSearch, thinkingMode, autoStop, manualTopic ->
+                            onSaveAllSettings(
+                                provider,
+                                key,
+                                model,
+                                baseUrl,
+                                voiceMode,
+                                showShot,
+                                captureMode,
+                                removeHamza,
+                                useSearch,
+                                thinkingMode,
+                                autoStop,
+                                manualTopic,
+                            )
                             showSettingsSheet = false
                             scope.launch {
                                 snackbarHostState.showSnackbar("تم حفظ الإعدادات")
@@ -321,7 +339,7 @@ private fun HeroHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AutoStories,
-                        contentDescription = "ألغاز الكلمات والدليل ($learnedCount)",
+                        contentDescription = "ذاكرة التعلّم ($learnedCount)",
                         tint = MaterialTheme.colorScheme.onBackground,
                     )
                 }
@@ -331,7 +349,7 @@ private fun HeroHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Tune,
-                        contentDescription = "الإعدادات والذاكرة",
+                        contentDescription = "الإعدادات",
                         tint = MaterialTheme.colorScheme.onBackground,
                     )
                 }
@@ -350,12 +368,13 @@ private fun HeroHeader(
                 .testTag("brand_logo"),
         )
 
-        Spacer(modifier = Modifier.height(13.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "متخصص في ألغاز الكلمات العربية الـ 12 والتعلّم الصوتي الذاتي",
+            text = stringResource(R.string.hero_tagline),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -367,15 +386,10 @@ private fun PrimaryControlBlock(
     onStopFloatingClick: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
-    onImportFileClick: () -> Unit,
-    onToggleHamza: () -> Unit,
-    onToggleGoogleSearch: () -> Unit,
-    onOpenKnowledge: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(13.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AnimatedVisibility(
             visible = !uiState.permissions.allCoreGranted,
@@ -450,190 +464,25 @@ private fun PrimaryControlBlock(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            Surface(
-                onClick = onImportFileClick,
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .weight(1.618f)
-                    .height(54.dp)
-                    .testTag("import_guide_button"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.UploadFile,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (uiState.learnedTopics.isEmpty()) {
-                            "استيراد ملف أسئلة"
-                        } else {
-                            "دليل ${uiState.learnedTopics.size} نوع"
-                        },
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onToggleHamza,
-                shape = MaterialTheme.shapes.small,
-                color = if (uiState.removeHamza) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (uiState.removeHamza) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp)
-                    .testTag("hamza_toggle"),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                ) {
-                    Text(
-                        text = if (uiState.removeHamza) "بدون همزات" else "مع همزات",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = if (uiState.removeHamza) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            Surface(
-                onClick = onToggleGoogleSearch,
-                shape = MaterialTheme.shapes.small,
-                color = if (uiState.useGoogleSearch) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (uiState.useGoogleSearch) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline
-                ),
-                modifier = Modifier
-                    .weight(1.618f)
-                    .height(50.dp)
-                    .testTag("google_search_toggle"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = if (uiState.useGoogleSearch) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (uiState.useGoogleSearch) "بحث Google: مفعّل" else "بحث Google: متوقف",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (uiState.useGoogleSearch) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onOpenSettings,
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("thinking_mode_badge"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Psychology,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = uiState.thinkingMode.labelAr,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        Row(
+        val statusSummary = "${uiState.manualTopic} • ${uiState.activeGuideLabel} • ${uiState.learnedExamples.size} مثال في الذاكرة"
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.small)
-                .clickable(onClick = onOpenKnowledge)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .testTag("compact_status_bar"),
         ) {
-            val activeLabel = if (uiState.manualTopic == PreferencesSnapshot.MODE_AUTO) {
-                "النوع: تلقائي (${uiState.learnedExamples.size} مثال في الذاكرة)"
-            } else {
-                "مثبّت على: ${uiState.manualTopic}"
-            }
             Text(
-                text = activeLabel,
+                text = statusSummary,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                text = "تحديد النوع ←",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             )
         }
     }
@@ -717,13 +566,14 @@ private fun LargeHistorySection(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 34.dp),
+                    .padding(vertical = 32.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "انطق نوع اللغز متبوعاً بالسؤال وسيستخرج استراق النوع والإجابة الدقيقة",
+                    text = "شغّل استراق واضغط أيقونة الميكروفون أو لقطة الشاشة للحصول على الإجابة فوراً",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
         } else {
@@ -736,7 +586,7 @@ private fun LargeHistorySection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onCopyItem(item.answer) }
-                            .padding(vertical = 18.dp)
+                            .padding(vertical = 16.dp)
                             .testTag("history_item_$index"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(13.dp),
@@ -798,663 +648,4 @@ private fun LargeHistorySection(
             }
         }
     }
-}
-
-@Composable
-private fun LearnedTopicsSheetContent(
-    learnedTopics: List<LearnedTopic>,
-    importedFileName: String,
-    manualTopic: String,
-    sessionContextUseCase: ManageSessionContextUseCase,
-    onImportFileClick: () -> Unit,
-    onSelectMode: (String) -> Unit,
-    onClearLearned: () -> Unit,
-) {
-    val allSelectableTopics = remember(learnedTopics) {
-        (ArabicPuzzleCatalog.canonicalNames + learnedTopics.map { it.name }).distinct()
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 21.dp, end = 21.dp, bottom = 34.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "أنواع الألغاز الـ 12 والدليل",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (learnedTopics.isNotEmpty()) {
-                IconButton(onClick = onClearLearned) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "مسح الدليل المستورد",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        Button(
-            onClick = onImportFileClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = MaterialTheme.shapes.small,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-        ) {
-            Icon(imageVector = Icons.Outlined.UploadFile, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "استيراد ملف قواعد الأسئلة (.txt / .json / .csv)",
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-            )
-        }
-
-        if (importedFileName.isNotBlank()) {
-            Text(
-                text = "الملف المستورد: $importedFileName",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                val isAuto = manualTopic == PreferencesSnapshot.MODE_AUTO
-                Surface(
-                    onClick = { onSelectMode(PreferencesSnapshot.MODE_AUTO) },
-                    shape = MaterialTheme.shapes.small,
-                    color = if (isAuto) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    ) {
-                        Text(
-                            text = "تلقائي (يستخرج من الصوت)",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (isAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-
-            items(allSelectableTopics) { topicName ->
-                val selected = manualTopic == topicName
-                Surface(
-                    onClick = { onSelectMode(topicName) },
-                    shape = MaterialTheme.shapes.small,
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    ) {
-                        Text(
-                            text = topicName,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(ArabicPuzzleCatalog.all) { spec ->
-                val style = sessionContextUseCase.styleFor(spec.name)
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = spec.name,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color(style.accentHex),
-                            )
-                            Text(
-                                text = spec.answerFormat,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Text(
-                            text = spec.rule,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ApiSettingsSheetContent(
-    currentApiKey: String,
-    currentModelName: String,
-    currentUseGoogleSearch: Boolean,
-    currentThinkingMode: ThinkingMode,
-    currentAutoStopOnSilence: Boolean,
-    learnedExamples: List<LearnedExample>,
-    sessionContextUseCase: ManageSessionContextUseCase,
-    onExportMemoryClick: () -> Unit,
-    onImportMemoryClick: () -> Unit,
-    onEditExample: (LearnedExample) -> Unit,
-    onDeleteExample: (String) -> Unit,
-    onClearExamples: () -> Unit,
-    onSave: (String, String, Boolean, ThinkingMode, Boolean) -> Unit,
-) {
-    var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
-    var modelInput by remember(currentModelName) { mutableStateOf(currentModelName) }
-    var useGoogleSearchInput by remember(currentUseGoogleSearch) { mutableStateOf(currentUseGoogleSearch) }
-    var thinkingModeInput by remember(currentThinkingMode) { mutableStateOf(currentThinkingMode) }
-    var autoStopInput by remember(currentAutoStopOnSilence) { mutableStateOf(currentAutoStopOnSilence) }
-    var showKey by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 21.dp, end = 21.dp, bottom = 34.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "الإعدادات والذاكرة",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "v3.0",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-
-        Surface(
-            shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(
-                1.dp,
-                if (useGoogleSearchInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "البحث المباشر في Google",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "التحقق اللحظي من المعلومات مع تراجع تلقائي عند الخطأ",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = useGoogleSearchInput,
-                    onCheckedChange = { useGoogleSearchInput = it },
-                    modifier = Modifier.testTag("settings_google_search_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    ),
-                )
-            }
-        }
-
-        Surface(
-            shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(
-                1.dp,
-                if (autoStopInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "الإيقاف التلقائي عند الصمت (VAD)",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "إرسال التسجيل تلقائياً بعد ~1.5 ثانية صمت عقب الكلام",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = autoStopInput,
-                    onCheckedChange = { autoStopInput = it },
-                    modifier = Modifier.testTag("settings_vad_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    ),
-                )
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "مستوى التفكير",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "عميق HIGH موصى به للألغاز",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ThinkingMode.entries.forEach { mode ->
-                    val selected = thinkingModeInput == mode
-                    Surface(
-                        onClick = { thinkingModeInput = mode },
-                        shape = MaterialTheme.shapes.small,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("thinking_mode_${mode.prefValue.lowercase()}"),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp),
-                        ) {
-                            Text(
-                                text = mode.labelAr,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        OutlinedTextField(
-            value = apiKeyInput,
-            onValueChange = { apiKeyInput = it },
-            label = { Text("مفتاح Gemini API (اختياري)") },
-            placeholder = { Text("اتركه فارغاً لاستخدام Firebase الافتراضي") },
-            singleLine = true,
-            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showKey = !showKey }) {
-                    Icon(
-                        imageVector = if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        contentDescription = if (showKey) "إخفاء المفتاح" else "إظهار المفتاح",
-                    )
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("api_key_input"),
-        )
-
-        OutlinedTextField(
-            value = modelInput,
-            onValueChange = { modelInput = it },
-            label = { Text("اسم النموذج") },
-            supportingText = {
-                Text(text = "الافتراضي: ${PreferencesSnapshot.DEFAULT_MODEL}")
-            },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("model_name_input"),
-        )
-
-        Button(
-            onClick = {
-                val cleanModel = modelInput.trim().ifEmpty { PreferencesSnapshot.DEFAULT_MODEL }
-                onSave(apiKeyInput.trim(), cleanModel, useGoogleSearchInput, thinkingModeInput, autoStopInput)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .testTag("save_settings_button"),
-            shape = MaterialTheme.shapes.small,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-        ) {
-            Text(
-                text = "حفظ الإعدادات",
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-        // Self-Learning Memory Manager & JSON Export/Import
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "ما تعلّمه التطبيق (${learnedExamples.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (learnedExamples.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClearExamples,
-                        modifier = Modifier.testTag("clear_memory_button"),
-                    ) {
-                        Text(
-                            text = "مسح الذاكرة",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onExportMemoryClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("export_memory_button"),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "تصدير الذاكرة (JSON)",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onImportMemoryClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("import_memory_button"),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Upload,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "استيراد الذاكرة (JSON)",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (learnedExamples.isEmpty()) {
-                Text(
-                    text = "لا توجد أمثلة محفوظة بعد. اضغط «صح» أو «خطأ» على البطاقة العائمة لتغذية ذاكرة التعلّم الذاتي.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    learnedExamples.forEachIndexed { idx, ex ->
-                        val style = sessionContextUseCase.styleFor(ex.topic)
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("learned_example_$idx"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = ex.topic,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = Color(style.accentHex),
-                                        )
-                                        Text(
-                                            text = if (ex.isCorrection) "• تصحيح صوتي" else "• مؤكد",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (ex.isCorrection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                        )
-                                    }
-                                    Text(
-                                        text = ex.heard,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "الصحيح: ${ex.answer}",
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.secondary,
-                                    )
-                                    if (ex.wrongAnswer.isNotBlank()) {
-                                        Text(
-                                            text = "الخاطئ: ${ex.wrongAnswer}",
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                textDecoration = TextDecoration.LineThrough
-                                            ),
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { onEditExample(ex) },
-                                    modifier = Modifier.testTag("edit_example_$idx"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Edit,
-                                        contentDescription = "تعديل",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { onDeleteExample(ex.id) },
-                                    modifier = Modifier.testTag("delete_example_$idx"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = "حذف",
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditLearnedExampleDialog(
-    example: LearnedExample,
-    onDismiss: () -> Unit,
-    onSave: (LearnedExample) -> Unit,
-) {
-    var topicText by remember(example) { mutableStateOf(example.topic) }
-    var heardText by remember(example) { mutableStateOf(example.heard) }
-    var answerText by remember(example) { mutableStateOf(example.answer) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Text(
-                text = "تعديل مثال متعلّم",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = topicText,
-                    onValueChange = { topicText = it },
-                    label = { Text("نوع السؤال") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = heardText,
-                    onValueChange = { heardText = it },
-                    label = { Text("نص السؤال") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = answerText,
-                    onValueChange = { answerText = it },
-                    label = { Text("الإجابة الصحيحة") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (answerText.isNotBlank()) {
-                        onSave(
-                            example.copy(
-                                topic = topicText.trim().ifEmpty { example.topic },
-                                heard = heardText.trim().ifEmpty { example.heard },
-                                answer = answerText.trim(),
-                            )
-                        )
-                    }
-                }
-            ) {
-                Text("حفظ", color = MaterialTheme.colorScheme.primary)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-    )
 }
