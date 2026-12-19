@@ -67,7 +67,19 @@ class AnthropicClient(
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (!resp.isSuccessful) {
                     Log.e(TAG, "Anthropic HTTP ${resp.code}: $raw")
-                    return VoiceQueryResult("خطأ من Anthropic (${resp.code})", "عام", elapsedMs = elapsed, isError = true)
+                    val sanitized = com.example.domain.model.UserErrorSanitizer.fromHttpFailure(
+                        code = resp.code,
+                        responseBody = raw,
+                        providerLabel = AiProvider.ANTHROPIC.displayNameAr,
+                        modelName = modelName,
+                    )
+                    return VoiceQueryResult(
+                        answer = sanitized.userMessage,
+                        topic = "تنبيه",
+                        elapsedMs = elapsed,
+                        isError = true,
+                        technicalDetails = sanitized.technicalDetails,
+                    )
                 }
                 val text = extractTextFromAnthropic(raw)
                 AiResponseParser.toVoiceQueryResult(text, elapsed)
@@ -76,11 +88,18 @@ class AnthropicClient(
             throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "Anthropic error", t)
+            val sanitized = com.example.domain.model.UserErrorSanitizer.fromThrowable(
+                t = t,
+                providerLabel = AiProvider.ANTHROPIC.displayNameAr,
+                modelName = modelName,
+                fallbackMessage = "تعذر الاتصال بـ Anthropic",
+            )
             VoiceQueryResult(
-                t.localizedMessage?.takeIf { it.isNotBlank() } ?: "فشل الاتصال بـ Anthropic",
-                "عام",
+                answer = sanitized.userMessage,
+                topic = "تنبيه",
                 elapsedMs = SystemClock.elapsedRealtime() - startMs,
                 isError = true,
+                technicalDetails = sanitized.technicalDetails,
             )
         }
     }

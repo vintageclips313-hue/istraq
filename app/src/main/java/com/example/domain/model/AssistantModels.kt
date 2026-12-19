@@ -138,6 +138,8 @@ data class LexiconStatus(
     val isLoaded: Boolean = false,
     val wordCount: Int = 0,
     val fileName: String = "",
+    val isSeedLoaded: Boolean = true,
+    val bundledEntryCount: Int = ArabicRareLexiconIndex.entryCount,
 )
 
 data class LexiconQueryHint(
@@ -247,6 +249,7 @@ data class TopicStyle(
 )
 
 data class PreferencesSnapshot(
+    val isOnboardingCompleted: Boolean = false,
     val removeHamza: Boolean = false,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
@@ -310,6 +313,7 @@ data class VoiceQueryResult(
     val rejectedAnswers: List<String> = emptyList(),
     val elapsedMs: Long,
     val isError: Boolean,
+    val technicalDetails: String = "",
 )
 
 sealed interface AssistantOverlayState {
@@ -324,5 +328,6 @@ sealed interface AssistantOverlayState {
         val alternatives: List<String> = emptyList(),
         val elapsedMs: Long,
         val isError: Boolean,
+        val technicalDetails: String = "",
     ) : AssistantOverlayState
 }

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import com.example.domain.model.AiProvider
+import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
 import kotlinx.coroutines.CancellationException
@@ -84,7 +85,19 @@ class OpenAiCompatibleClient(
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (!resp.isSuccessful) {
                     Log.e(TAG, "${provider.displayNameAr} HTTP ${resp.code}: $raw")
-                    return VoiceQueryResult("خطأ من ${provider.displayNameAr} (${resp.code})", "عام", elapsedMs = elapsed, isError = true)
+                    val sanitized = UserErrorSanitizer.fromHttpFailure(
+                        code = resp.code,
+                        responseBody = raw,
+                        providerLabel = provider.displayNameAr,
+                        modelName = modelName,
+                    )
+                    return VoiceQueryResult(
+                        answer = sanitized.userMessage,
+                        topic = "تنبيه",
+                        elapsedMs = elapsed,
+                        isError = true,
+                        technicalDetails = sanitized.technicalDetails,
+                    )
                 }
                 val contentText = extractTextFromChat(raw)
                 AiResponseParser.toVoiceQueryResult(contentText, elapsed)
@@ -93,11 +106,18 @@ class OpenAiCompatibleClient(
             throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "${provider.displayNameAr} error", t)
+            val sanitized = UserErrorSanitizer.fromThrowable(
+                t = t,
+                providerLabel = provider.displayNameAr,
+                modelName = modelName,
+                fallbackMessage = "تعذر الاتصال بـ ${provider.displayNameAr}",
+            )
             VoiceQueryResult(
-                t.localizedMessage?.takeIf { it.isNotBlank() } ?: "فشل الاتصال بـ ${provider.displayNameAr}",
-                "عام",
+                answer = sanitized.userMessage,
+                topic = "تنبيه",
                 elapsedMs = SystemClock.elapsedRealtime() - startMs,
                 isError = true,
+                technicalDetails = sanitized.technicalDetails,
             )
         }
     }

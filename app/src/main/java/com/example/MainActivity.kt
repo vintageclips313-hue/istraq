@@ -94,7 +94,9 @@ class MainActivity : ComponentActivity() {
                                     "تم استيراد حزمة ${result.fileName} (${result.count} نوع)"
                                 )
                             } else {
-                                snackbarHostState.showSnackbar("تعذر قراءة الحزمة من الملف")
+                                snackbarHostState.showSnackbar(
+                                    result.errorMessage.ifBlank { "صيغة الملف غير مدعومة، يُقبل ملف .json فقط" }
+                                )
                             }
                         }
                     }
@@ -327,6 +329,27 @@ class MainActivity : ComponentActivity() {
                         viewModel.testConnection(provider, key, model, baseUrl)
                     },
                     onClearConnectionTest = { viewModel.clearConnectionTest() },
+                    onSkipOnboarding = { viewModel.completeOnboarding() },
+                    onOpenAiStudioKeyPage = {
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://aistudio.google.com/app/apikey"),
+                                )
+                            )
+                        }.onFailure {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "تعذر فتح المتصفح، افتح aistudio.google.com/app/apikey يدوياً",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    onReadClipboard = { viewModel.readClipboardText() },
+                    onSaveOnboardingApiKey = { key -> viewModel.saveOnboardingGeminiKey(key) },
+                    onFinishOnboarding = { viewModel.completeOnboarding() },
+                    onReplayOnboarding = { viewModel.openOnboardingReplay() },
                     onSaveAllSettings = { provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
                         viewModel.saveAllSettings(
                             provider = provider,

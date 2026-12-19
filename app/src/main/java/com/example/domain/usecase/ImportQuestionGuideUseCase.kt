@@ -14,87 +14,45 @@ class ImportQuestionGuideUseCase {
         return parsePack(rawContent, fallbackTitle).topics
     }
 
+    fun parseJsonPackStrict(
+        rawContent: String,
+        fileName: String = "",
+        fallbackTitle: String = "دليل مخصص",
+    ): Result<ImportedGuidePack> {
+        val cleanName = fileName.trim()
+        if (cleanName.isNotEmpty() && !cleanName.endsWith(".json", ignoreCase = true)) {
+            return Result.failure(
+                IllegalArgumentException("صيغة الملف غير مدعومة، يُقبل ملف .json فقط")
+            )
+        }
+        val text = rawContent.trim().removePrefix("\uFEFF")
+        if (text.isEmpty()) {
+            return Result.failure(IllegalArgumentException("ملف الدليل فارغ"))
+        }
+        if (!text.startsWith("{") && !text.startsWith("[")) {
+            return Result.failure(
+                IllegalArgumentException("محتوى الملف غير صالح، يجب أن يكون بصيغة JSON")
+            )
+        }
+        val pack = parseJsonPack(text, fallbackTitle)
+            ?: return Result.failure(
+                IllegalArgumentException("تعذر قراءة بنية JSON داخل الملف")
+            )
+        if (pack.topics.isEmpty() && pack.systemInstruction.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException("ملف JSON لا يحتوي على أنواع أسئلة أو تعليمات صالحة")
+            )
+        }
+        return Result.success(pack)
+    }
+
     fun parsePack(rawContent: String, fallbackTitle: String = "دليل مخصص"): ImportedGuidePack {
-        val text = rawContent.trim()
+        val text = rawContent.trim().removePrefix("\uFEFF")
         if (text.isEmpty()) {
             return ImportedGuidePack(packName = fallbackTitle)
         }
-
-        parseJsonPack(text, fallbackTitle)?.let { pack ->
-            if (pack.topics.isNotEmpty() || pack.systemInstruction.isNotBlank()) return pack
-        }
-
-        val parsed = linkedMapOf<String, MutableList<String>>()
-        var currentHeading: String? = null
-
-        text.lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .forEach { line ->
-                when {
-                    line.startsWith("#") -> {
-                        val heading = line.trimStart('#').trim()
-                        if (heading.isNotEmpty()) {
-                            currentHeading = heading
-                            parsed.getOrPut(heading) { mutableListOf() }
-                        }
-                    }
-
-                    line.contains(':') || line.contains('：') || line.contains('|') || line.contains(" - ") || line.contains(',') -> {
-                        val delimiter = when {
-                            line.contains('|') -> "|"
-                            line.contains(':') -> ":"
-                            line.contains('：') -> "："
-                            line.contains(" - ") -> " - "
-                            else -> ","
-                        }
-                        val parts = line.split(delimiter, limit = 2)
-                        val name = parts[0].trim().trim('"', '\'', '-', '*', '•')
-                        val patternPart = parts.getOrNull(1)?.trim().orEmpty()
-                        if (name.isNotEmpty() && name.length <= 48) {
-                            val list = parsed.getOrPut(name) { mutableListOf() }
-                            if (patternPart.isNotEmpty()) {
-                                patternPart.split(';', '،', '|')
-                                    .map { it.trim().trim('"', '\'') }
-                                    .filter { it.isNotEmpty() }
-                                    .forEach { p -> if (p !in list) list.add(p) }
-                            }
-                            currentHeading = name
-                        } else if (currentHeading != null) {
-                            parsed.getOrPut(currentHeading!!) { mutableListOf() }.add(line)
-                        }
-                    }
-
-                    currentHeading != null -> {
-                        val cleanLine = line.trimStart('-', '*', '•', ' ').trim()
-                        if (cleanLine.isNotEmpty()) {
-                            parsed.getOrPut(currentHeading!!) { mutableListOf() }.add(cleanLine)
-                        }
-                    }
-
-                    else -> {
-                        val cleanLine = line.trimStart('-', '*', '•', ' ').trim()
-                        if (cleanLine.isNotEmpty()) {
-                            parsed.getOrPut(fallbackTitle) { mutableListOf() }.add(cleanLine)
-                        }
-                    }
-                }
-            }
-
-        val topics = parsed.entries
-            .filter { it.key.isNotBlank() }
-            .map { (name, patterns) ->
-                LearnedTopic(
-                    name = name,
-                    patterns = patterns.distinct(),
-                    hitCount = 0,
-                    fromFile = true,
-                )
-            }
-        return ImportedGuidePack(
-            packName = fallbackTitle,
-            topics = topics,
-        )
+        return parseJsonPack(text, fallbackTitle)
+            ?: ImportedGuidePack(packName = fallbackTitle)
     }
 
     private fun parseJsonPack(text: String, fallbackTitle: String): ImportedGuidePack? {

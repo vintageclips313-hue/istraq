@@ -69,17 +69,21 @@ class ProcessVoiceQuestionUseCase(
         }
 
         val initialSnapshot = preferencesRepository.currentSnapshot()
+        var extractedOcrText = ""
         if (initialSnapshot.useLocalOcrForImages && ocrTextExtractor != null && ocrTextExtractor.isReady()) {
-            val ocrText = ocrTextExtractor.extractArabicText(imageBytes).getOrNull()?.trim().orEmpty()
-            if (ocrText.length >= 4) {
-                val (contextHint, config) = buildContextAndConfig(spokenHintText = ocrText)
+            extractedOcrText = ocrTextExtractor.extractArabicText(imageBytes).getOrNull()?.trim().orEmpty()
+            if (extractedOcrText.length >= 4) {
+                val (contextHint, config) = buildContextAndConfig(spokenHintText = extractedOcrText)
                 val ocrResult = voiceAssistantGateway.askFromText(
-                    spokenText = ocrText,
+                    spokenText = extractedOcrText,
                     contextHint = contextHint,
                     config = config,
                 )
+                val ensuredHeard = ocrResult.heard.ifBlank { extractedOcrText }
                 if (!ocrResult.isError) {
-                    val ensuredHeard = ocrResult.heard.ifBlank { ocrText }
+                    return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
+                }
+                if (ocrResult.answer.contains("إنترنت") || ocrResult.answer.contains("مفتاح") || ocrResult.answer.contains("مشغولة")) {
                     return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
                 }
             }
@@ -91,7 +95,8 @@ class ProcessVoiceQuestionUseCase(
             contextHint = contextHint,
             config = config,
         )
-        return finalizeQueryResult(rawResult)
+        val preservedHeard = rawResult.heard.ifBlank { extractedOcrText }
+        return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
     }
 
     suspend fun processCorrectionAudio(
@@ -324,6 +329,7 @@ class ProcessVoiceQuestionUseCase(
             rejectedAnswers = rawResult.rejectedAnswers,
             elapsedMs = rawResult.elapsedMs,
             isError = finalIsError,
+            technicalDetails = rawResult.technicalDetails,
         )
     }
 }

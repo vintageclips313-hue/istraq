@@ -15,6 +15,7 @@ import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
@@ -96,17 +97,28 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `import question guide parses custom packs and preserves system instruction and rules`() {
+    fun `import question guide accepts json packs strictly and rejects non-json files`() {
         val importer = ImportQuestionGuideUseCase()
 
-        val textGuide = """
-            بحر حرب: نمط 1، نمط 2، نمط 3، نمط 4، نمط 5، نمط 6، نمط 7، نمط 8، نمط 9، نمط 10
+        val plainTextGuide = """
+            بحر حرب: نمط 1، نمط 2، نمط 3
             تحدي الأرقام | كم عدد، متى حدث
         """.trimIndent()
-        val parsedText = importer.parse(textGuide)
-        assertEquals(2, parsedText.size)
-        assertEquals("بحر حرب", parsedText[0].name)
-        assertEquals(10, parsedText[0].patterns.size)
+        assertTrue(importer.parse(plainTextGuide).isEmpty())
+
+        val rejectedExtension = importer.parseJsonPackStrict(
+            rawContent = """{"packName":"اختبار","topics":[{"name":"عام"}]}""",
+            fileName = "guide.txt",
+        )
+        assertTrue(rejectedExtension.isFailure)
+        assertTrue(rejectedExtension.exceptionOrNull()?.message?.contains(".json") == true)
+
+        val rejectedPlainContent = importer.parseJsonPackStrict(
+            rawContent = plainTextGuide,
+            fileName = "guide.json",
+        )
+        assertTrue(rejectedPlainContent.isFailure)
+        assertTrue(rejectedPlainContent.exceptionOrNull()?.message?.contains("JSON") == true)
 
         val customPackJson = """
             {
@@ -128,14 +140,18 @@ class IstraqDomainTest {
             }
         """.trimIndent()
 
-        val pack = importer.parsePack(customPackJson, fallbackTitle = "ملف.json")
-        assertEquals("مسابقات ثقافية وعلوم", pack.packName)
-        assertEquals("أجب باختصار علمي دقيق دون مقدمات.", pack.systemInstruction)
-        assertEquals(2, pack.topics.size)
-        assertEquals("اختبار طبي", pack.topics[0].name)
-        assertEquals("اذكر المصطلح العلمي فقط", pack.topics[0].description)
-        assertEquals("كلمة واحدة أو مصطلح", pack.topics[0].answerFormat)
-        assertEquals("substitute_one_letter", pack.topics[1].letterRule)
+        val strictPack = importer.parseJsonPackStrict(
+            rawContent = customPackJson,
+            fileName = "pack.json",
+            fallbackTitle = "ملف.json",
+        ).getOrThrow()
+        assertEquals("مسابقات ثقافية وعلوم", strictPack.packName)
+        assertEquals("أجب باختصار علمي دقيق دون مقدمات.", strictPack.systemInstruction)
+        assertEquals(2, strictPack.topics.size)
+        assertEquals("اختبار طبي", strictPack.topics[0].name)
+        assertEquals("اذكر المصطلح العلمي فقط", strictPack.topics[0].description)
+        assertEquals("كلمة واحدة أو مصطلح", strictPack.topics[0].answerFormat)
+        assertEquals("substitute_one_letter", strictPack.topics[1].letterRule)
     }
 
     @Test
@@ -200,6 +216,16 @@ class IstraqDomainTest {
         assertTrue(focusedHint.contains("البنكرياس"))
         assertTrue(focusedHint.contains("الكبد / الطحال"))
         assertFalse(focusedHint.contains("1727"))
+
+        // Auto mode with an imported pack allows automatic bypass when question leaves domain
+        val autoPackHint = sessionUseCase.buildContextHint(
+            manualTopic = PreferencesSnapshot.MODE_AUTO,
+            learnedTopics = importedTopics,
+            learnedExamples = examples,
+            guidePackName = "حزمة طبية",
+        )
+        assertTrue(autoPackHint.contains("تجاوز التخصيص تلقائياً"))
+        assertTrue(autoPackHint.contains("topic"))
 
         val vocabHint = sessionUseCase.buildVocabularyHint(
             learnedTopics = importedTopics,
@@ -698,6 +724,105 @@ class IstraqDomainTest {
         assertEquals("باريس", visionRes.answer)
     }
 
+    @Test
+    fun `user error sanitizer hides raw stacktraces while preserving technicalDetails and heard text`() = runTest {
+        val offlineErr = UserErrorSanitizer.fromThrowable(
+            t = java.net.UnknownHostException("Unable to resolve host generativelanguage.googleapis.com"),
+            providerLabel = "Gemini",
+            modelName = "gemini-3.8-flash",
+        )
+        assertEquals("فُقد الاتصال بالإنترنت", offlineErr.userMessage)
+        assertTrue(offlineErr.technicalDetails.contains("UnknownHostException"))
+        assertTrue(offlineErr.technicalDetails.contains("gemini-3.8-flash"))
+
+        val busyHttp = UserErrorSanitizer.fromHttpFailure(
+            code = 503,
+            responseBody = """{"error":{"message":"Service Unavailable"}}""",
+            providerLabel = "Gemini",
+            modelName = "gemini-3.5-pro",
+        )
+        assertEquals("الخدمة مشغولة الآن، أعد المحاولة", busyHttp.userMessage)
+        assertTrue(busyHttp.technicalDetails.contains("503"))
+
+        val authHttp = UserErrorSanitizer.fromHttpFailure(
+            code = 401,
+            responseBody = "Invalid API key",
+            providerLabel = "OpenAI",
+            modelName = "gpt-4o-mini",
+        )
+        assertEquals("تحقق من مفتاح الذكاء الاصطناعي", authHttp.userMessage)
+        assertTrue(authHttp.technicalDetails.contains("401"))
+
+        val failingGateway = object : VoiceAssistantGateway {
+            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
+                VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
+
+            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig) =
+                VoiceQueryResult(
+                    answer = "فُقد الاتصال بالإنترنت",
+                    topic = "تنبيه",
+                    heard = spokenText,
+                    elapsedMs = 15L,
+                    isError = true,
+                    technicalDetails = "UnknownHostException: offline",
+                )
+
+            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig) =
+                VoiceQueryResult("الخدمة مشغولة الآن، أعد المحاولة", "تنبيه", elapsedMs = 20L, isError = true)
+
+            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
+                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
+
+            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+
+            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
+                Result.success("ok")
+        }
+
+        val readyOcr = object : OcrTextExtractor {
+            override fun isReady(): Boolean = true
+            override fun extractArabicText(imageBytes: ByteArray) = Result.success("من هو مؤسس علم الجبر؟")
+        }
+
+        val ocrErrorUseCase = ProcessVoiceQuestionUseCase(
+            preferencesRepository = FakePreferencesRepository(PreferencesSnapshot(useLocalOcrForImages = true)),
+            voiceAssistantGateway = failingGateway,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            ocrTextExtractor = readyOcr,
+        )
+        val preservedErrResult = ocrErrorUseCase.processImage(byteArrayOf(1, 2, 3))
+        assertTrue(preservedErrResult.isError)
+        assertEquals("فُقد الاتصال بالإنترنت", preservedErrResult.answer)
+        assertEquals("من هو مؤسس علم الجبر؟", preservedErrResult.heard)
+        assertTrue(preservedErrResult.technicalDetails.contains("UnknownHostException"))
+    }
+
+    @Test
+    fun `arabic rare lexicon index loads bundled json seed entries cleanly`() {
+        val seedJson = """
+            {
+              "version": 1,
+              "dialects": [
+                { "colloquial": "هلاو", "region": "عراقية", "fusha": "أهلاً" }
+              ],
+              "fushaCore": [
+                { "term": "الإستبرق", "root": "برق", "tag": "أنسجة", "clue": "غليظ الديباج" }
+              ],
+              "rareEntries": [
+                { "term": "اليمامة", "root": "يمم", "tag": "تاريخ", "clue": "إقليم في نجد أو زرقاء اليمامة" }
+              ]
+            }
+        """.trimIndent()
+        val loaded = ArabicRareLexiconIndex.loadSeedFromJson(seedJson)
+        assertTrue(loaded > 0)
+        assertTrue(ArabicRareLexiconIndex.isSeedAssetMerged)
+        val lookup = ArabicRareLexiconIndex.lookup("شنو معنى اليمامة الاستبرق هلاو")
+        assertTrue(lookup.candidates.contains("اليمامة"))
+        assertTrue(lookup.matchedDefinitions.any { it.contains("عراقية") })
+    }
+
     private class FakePreferencesRepository(initial: PreferencesSnapshot) : PreferencesRepository {
         private val _state = MutableStateFlow(initial)
         override val state: StateFlow<PreferencesSnapshot> = _state
@@ -750,6 +875,10 @@ class IstraqDomainTest {
 
         override fun setSelectedProvider(provider: AiProvider) {
             _state.value = _state.value.copy(selectedProvider = provider)
+        }
+
+        override fun setOnboardingCompleted(completed: Boolean) {
+            _state.value = _state.value.copy(isOnboardingCompleted = completed)
         }
 
         override fun saveProviderConfig(

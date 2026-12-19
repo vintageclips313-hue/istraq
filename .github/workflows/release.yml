@@ -34,12 +34,24 @@ jobs:
       - name: Decode Release Keystore from GitHub Secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERROR: KEYSTORE_BASE64 secret is missing. Add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Repo Settings -> Secrets and variables -> Actions."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: Required secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are missing."
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
+          if [ "$EFFECTIVE_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore my-upload-key.jks \
+              -alias "$EFFECTIVE_ALIAS" \
+              -destalias upload \
+              -storepass "$STORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD"
+          fi
 
       - name: Ensure .env exists for Secrets plugin
         run: |
@@ -55,6 +67,7 @@ jobs:
       - name: Build Signed Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |

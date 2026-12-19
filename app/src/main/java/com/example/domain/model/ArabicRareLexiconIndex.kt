@@ -1,9 +1,9 @@
 package com.example.domain.model
 
 /**
- * Pure-Kotlin lazy-loaded bundled index of Arabic dialects (Iraqi, Gulf, Levantine, Egyptian)
- * and rare/classical vocabulary (`rare_answers_index` schema: term, termNorm, root, tag).
- * Works zero-config offline even when the user has not imported an external `.db` file.
+ * Pure-Kotlin bundled index of Arabic dialects (Iraqi, Gulf, Levantine, Egyptian),
+ * Fusha core terms, normalization rules (أ إ آ ٱ <- ا), and rare/classical vocabulary.
+ * Automatically merges `assets/lexicon/arabic_seed.json` at startup without requiring user setup.
  */
 object ArabicRareLexiconIndex {
 
@@ -21,95 +21,161 @@ object ArabicRareLexiconIndex {
         val fushaEquivalent: String,
     )
 
-    private val dialectGlossary: List<DialectGloss> by lazy {
-        listOf(
-            DialectGloss("شكو", "عراقية", "ماذا يوجد / ما الخبر"),
-            DialectGloss("ماكو", "عراقية", "لا يوجد"),
-            DialectGloss("اكو", "عراقية", "يوجد"),
-            DialectGloss("شنو", "عراقية/خليجية", "ما هو / ماذا"),
-            DialectGloss("هسه", "عراقية", "الآن"),
-            DialectGloss("خوش", "عراقية", "جيد / حسن"),
-            DialectGloss("شلون", "عراقية/خليجية", "كيف"),
-            DialectGloss("ليش", "عراقية/شامية", "لماذا"),
-            DialectGloss("يمعود", "عراقية", "يا صاحبي"),
-            DialectGloss("چا", "عراقية", "إذن / فلماذا"),
-            DialectGloss("دز", "عراقية/خليجية", "أرسل"),
-            DialectGloss("وشلون", "خليجية", "وكيف"),
-            DialectGloss("وشو", "خليجية/شامية", "ما هو"),
-            DialectGloss("ابغي", "خليجية", "أريد"),
-            DialectGloss("تبي", "خليجية", "تريد"),
-            DialectGloss("حيل", "خليجية/عراقية", "جداً / بقوة"),
-            DialectGloss("زين", "خليجية/عراقية", "حسن / جيد"),
-            DialectGloss("صج", "خليجية", "حقاً / صدقاً"),
-            DialectGloss("الحين", "خليجية", "الآن"),
-            DialectGloss("چذي", "خليجية", "هكذا"),
-            DialectGloss("كذي", "خليجية", "هكذا"),
-            DialectGloss("شو", "شامية", "ماذا"),
-            DialectGloss("هيك", "شامية", "هكذا"),
-            DialectGloss("بدي", "شامية", "أريد"),
-            DialectGloss("مشان", "شامية", "من أجل"),
-            DialectGloss("كتير", "شامية", "كثير"),
-            DialectGloss("هلق", "شامية", "الآن"),
-            DialectGloss("ايه", "مصرية", "ماذا"),
-            DialectGloss("ازاي", "مصرية", "كيف"),
-            DialectGloss("عايز", "مصرية", "أريد / يريد"),
-            DialectGloss("عاوز", "مصرية", "أريد / يريد"),
-            DialectGloss("عشان", "مصرية", "من أجل / لأن"),
-            DialectGloss("دلوقتي", "مصرية", "الآن"),
-            DialectGloss("كده", "مصرية", "هكذا"),
-            DialectGloss("ليه", "مصرية", "لماذا"),
-            DialectGloss("مش", "مصرية/شامية", "ليس"),
-            DialectGloss("بتاع", "مصرية", "الخاص بـ"),
-        )
-    }
+    private val defaultDialects: List<DialectGloss> = listOf(
+        DialectGloss("شكو", "عراقية", "ماذا يوجد / ما الخبر"),
+        DialectGloss("ماكو", "عراقية", "لا يوجد"),
+        DialectGloss("اكو", "عراقية", "يوجد"),
+        DialectGloss("شنو", "عراقية/خليجية", "ما هو / ماذا"),
+        DialectGloss("هسه", "عراقية", "الآن"),
+        DialectGloss("خوش", "عراقية", "جيد / حسن"),
+        DialectGloss("شلون", "عراقية/خليجية", "كيف"),
+        DialectGloss("ليش", "عراقية/شامية", "لماذا"),
+        DialectGloss("يمعود", "عراقية", "يا صاحبي"),
+        DialectGloss("چا", "عراقية", "إذن / فلماذا"),
+        DialectGloss("دز", "عراقية/خليجية", "أرسل"),
+        DialectGloss("ويش", "خليجية", "ماذا"),
+        DialectGloss("وشلون", "خليجية", "وكيف"),
+        DialectGloss("وشو", "خليجية/شامية", "ما هو"),
+        DialectGloss("ابغي", "خليجية", "أريد"),
+        DialectGloss("تبي", "خليجية", "تريد"),
+        DialectGloss("حيل", "خليجية/عراقية", "جداً / بقوة"),
+        DialectGloss("زين", "خليجية/عراقية", "حسن / جيد"),
+        DialectGloss("صج", "خليجية", "حقاً / صدقاً"),
+        DialectGloss("الحين", "خليجية", "الآن"),
+        DialectGloss("چذي", "خليجية", "هكذا"),
+        DialectGloss("كذي", "خليجية", "هكذا"),
+        DialectGloss("شو", "شامية", "ماذا"),
+        DialectGloss("هيك", "شامية", "هكذا"),
+        DialectGloss("بدي", "شامية", "أريد"),
+        DialectGloss("مشان", "شامية", "من أجل"),
+        DialectGloss("كتير", "شامية", "كثير"),
+        DialectGloss("هلق", "شامية", "الآن"),
+        DialectGloss("ايه", "مصرية", "ماذا"),
+        DialectGloss("ازاي", "مصرية", "كيف"),
+        DialectGloss("عايز", "مصرية", "أريد / يريد"),
+        DialectGloss("عاوز", "مصرية", "أريد / يريد"),
+        DialectGloss("عشان", "مصرية", "من أجل / لأن"),
+        DialectGloss("دلوقتي", "مصرية", "الآن"),
+        DialectGloss("كده", "مصرية", "هكذا"),
+        DialectGloss("ليه", "مصرية", "لماذا"),
+        DialectGloss("مش", "مصرية/شامية", "ليس"),
+        DialectGloss("بتاع", "مصرية", "الخاص بـ"),
+    )
 
-    private val rareAnswersIndex: List<RareAnswerEntry> by lazy {
-        listOf(
-            entry("العسجد", "عسجد", "معادن", "الذهب أو الجوهر"),
-            entry("النضار", "نضر", "معادن", "الذهب الخالص"),
-            entry("اللجين", "لجن", "معادن", "الفضة"),
-            entry("الورق", "ورق", "معادن", "الفضة المضروبة أو الدراهم"),
-            entry("الزبرجد", "زبرجد", "أحجار", "حجر كريم أخضر أو مائل للصفرة"),
-            entry("السندس", "سندس", "أنسجة", "رقيق الديباج والحرير"),
-            entry("الإستبرق", "برق", "أنسجة", "غليظ الديباج المنسوج بالذهب"),
-            entry("الفرقدان", "فرقد", "فلك", "نجمان قريبان من القطب الشمالي"),
-            entry("الشعرى", "شعر", "فلك", "ألمع نجم في السماء اليمانية"),
-            entry("سهيل", "سهل", "فلك", "ثاني ألمع نجوم السماء ليلاً"),
-            entry("الجوزاء", "جوز", "فلك", "برج وكوكبة سماوية شهيرة"),
-            entry("اليحموم", "حمم", "أدب", "الدخان الأسود أو اسم فرس النعمان"),
-            entry("الغضنفر", "غضنفر", "حيوان", "الأسد الضخم"),
-            entry("الضرغام", "ضرغم", "حيوان", "الأسد الشجاع"),
-            entry("القسورة", "قسر", "حيوان", "الأسد أو الرامي"),
-            entry("الهجرس", "هجرس", "حيوان", "الثعلب أو القرد أو ولد الثعلب"),
-            entry("الصرد", "صرد", "طيور", "طائر ضخم الرأس يصطاد العصافير"),
-            entry("الورشان", "ورشن", "طيور", "طائر بري يشبه الحمام"),
-            entry("العندليب", "عندل", "طيور", "طائر الهزار المغرد"),
-            entry("اليعسوب", "يعسب", "حشرات", "ملك أو أمير النحل"),
-            entry("الخشرم", "خشرم", "حشرات", "جماعة النحل أو الدبابير وبيتها"),
-            entry("السجنجل", "سجنجل", "ألفاظ نادرة", "المرآة في الشعر الجاهلي"),
-            entry("الصمصام", "صمصم", "سيوف", "السيف القاطع الذي لا ينثني"),
-            entry("المهند", "هند", "سيوف", "السيف المصنوع من حديد الهند"),
-            entry("الحسام", "حسم", "سيوف", "طرف السيف القاطع"),
-            entry("الأبلق", "بلق", "تاريخ", "حصن السموأل الشهير بتيماء"),
-            entry("البسوس", "بسس", "تاريخ", "صاحبة الناقة التي أشعلت حرباً"),
-            entry("الزباء", "زبب", "تاريخ", "ملكة تدمر زنوبيا"),
-            entry("الشنفرى", "شنفر", "أدب", "صاحب لامية العرب"),
-            entry("بحر", "بحر", "جناس", "ماء كثير واسع / حرب / حبر / ربح"),
-            entry("حرب", "حرب", "جناس", "قتال وصراع / بحر / حبر / ربح"),
-            entry("حبر", "حبر", "جناس", "مداد الكتابة / بحر / حرب"),
-            entry("ربح", "ربح", "جناس", "كسب وفوز / بحر / حرب"),
-            entry("مرج", "مرج", "جناس", "أرض ترعى فيها الدواب / جمر / رجم"),
-            entry("جمر", "جمر", "جناس", "ما خمد لهبه وبقي حياً / مرج / رجم"),
-            entry("رجم", "رجم", "جناس", "رمي بالحجارة / مرج / جمر"),
-            entry("قلب", "قلب", "تغيير", "فؤاد / لقب / قلم / علم"),
-            entry("لقب", "لقب", "تغيير", "اسم شهرة أو كنية / قلب"),
-            entry("قلم", "قلم", "تغيير", "أداة كتابة / علم / حلم / ألم"),
-            entry("علم", "علم", "تغيير", "معرفة وإدراك / قلم / حلم"),
-            entry("سلم", "سلم", "حذف", "سلام وأمان / سالم"),
-            entry("سالم", "سلم", "حذف", "آمن معافى / سلم"),
-            entry("نهر", "نهر", "جناس", "مجرى ماء عذب / رهن"),
-            entry("رهن", "رهن", "جناس", "ضمان أو وديعة / نهر"),
-        )
+    private val defaultEntries: List<RareAnswerEntry> = listOf(
+        entry("العسجد", "عسجد", "معادن", "الذهب أو الجوهر"),
+        entry("النضار", "نضر", "معادن", "الذهب الخالص"),
+        entry("اللجين", "لجن", "معادن", "الفضة"),
+        entry("الورق", "ورق", "معادن", "الفضة المضروبة أو الدراهم"),
+        entry("الزبرجد", "زبرجد", "أحجار", "حجر كريم أخضر أو مائل للصفرة"),
+        entry("السندس", "سندس", "أنسجة", "رقيق الديباج والحرير"),
+        entry("الإستبرق", "برق", "أنسجة", "غليظ الديباج المنسوج بالذهب"),
+        entry("الفرقدان", "فرقد", "فلك", "نجمان قريبان من القطب الشمالي"),
+        entry("الشعرى", "شعر", "فلك", "ألمع نجم في السماء اليمانية"),
+        entry("سهيل", "سهل", "فلك", "ثاني ألمع نجوم السماء ليلاً"),
+        entry("الجوزاء", "جوز", "فلك", "برج وكوكبة سماوية شهيرة"),
+        entry("اليحموم", "حمم", "أدب", "الدخان الأسود أو اسم فرس النعمان"),
+        entry("الغضنفر", "غضنفر", "حيوان", "الأسد الضخم"),
+        entry("الضرغام", "ضرغم", "حيوان", "الأسد الشجاع"),
+        entry("القسورة", "قسر", "حيوان", "الأسد أو الرامي"),
+        entry("الهجرس", "هجرس", "حيوان", "الثعلب أو القرد أو ولد الثعلب"),
+        entry("الصرد", "صرد", "طيور", "طائر ضخم الرأس يصطاد العصافير"),
+        entry("الورشان", "ورشن", "طيور", "طائر بري يشبه الحمام"),
+        entry("العندليب", "عندل", "طيور", "طائر الهزار المغرد"),
+        entry("اليعسوب", "يعسب", "حشرات", "ملك أو أمير النحل"),
+        entry("الخشرم", "خشرم", "حشرات", "جماعة النحل أو الدبابير وبيتها"),
+        entry("السجنجل", "سجنجل", "ألفاظ نادرة", "المرآة في الشعر الجاهلي"),
+        entry("الصمصام", "صمصم", "سيوف", "السيف القاطع الذي لا ينثني"),
+        entry("المهند", "هند", "سيوف", "السيف المصنوع من حديد الهند"),
+        entry("الحسام", "حسم", "سيوف", "طرف السيف القاطع"),
+        entry("الأبلق", "بلق", "تاريخ", "حصن السموأل الشهير بتيماء"),
+        entry("البسوس", "بسس", "تاريخ", "صاحبة الناقة التي أشعلت حرباً"),
+        entry("الزباء", "زبب", "تاريخ", "ملكة تدمر زنوبيا"),
+        entry("الشنفرى", "شنفر", "أدب", "صاحب لامية العرب"),
+        entry("بحر", "بحر", "جناس", "ماء كثير واسع / حرب / حبر / ربح"),
+        entry("حرب", "حرب", "جناس", "قتال وصراع / بحر / حبر / ربح"),
+        entry("حبر", "حبر", "جناس", "مداد الكتابة / بحر / حرب"),
+        entry("ربح", "ربح", "جناس", "كسب وفوز / بحر / حرب"),
+        entry("مرج", "مرج", "جناس", "أرض ترعى فيها الدواب / جمر / رجم"),
+        entry("جمر", "جمر", "جناس", "ما خمد لهبه وبقي حياً / مرج / رجم"),
+        entry("رجم", "رجم", "جناس", "رمي بالحجارة / مرج / جمر"),
+        entry("قلب", "قلب", "تغيير", "فؤاد / لقب / قلم / علم"),
+        entry("لقب", "لقب", "تغيير", "اسم شهرة أو كنية / قلب"),
+        entry("قلم", "قلم", "تغيير", "أداة كتابة / علم / حلم / ألم"),
+        entry("علم", "علم", "تغيير", "معرفة وإدراك / قلم / حلم"),
+        entry("سلم", "سلم", "حذف", "سلام وأمان / سالم"),
+        entry("سالم", "سلم", "حذف", "آمن معافى / سلم"),
+        entry("نهر", "نهر", "جناس", "مجرى ماء عذب / رهن"),
+        entry("رهن", "رهن", "جناس", "ضمان أو وديعة / نهر"),
+    )
+
+    @Volatile
+    private var dialectGlossary: List<DialectGloss> = defaultDialects
+
+    @Volatile
+    private var rareAnswersIndex: List<RareAnswerEntry> = defaultEntries
+
+    @Volatile
+    var isSeedAssetMerged: Boolean = false
+        private set
+
+    val entryCount: Int
+        get() = dialectGlossary.size + rareAnswersIndex.size
+
+    /**
+     * Merges entries parsed from `assets/lexicon/arabic_seed.json` with the bundled fallback seed.
+     * Pure Kotlin parser so it stays JVM-unit-test safe without Android/org.json dependencies.
+     */
+    fun loadSeedFromJson(rawJson: String): Int {
+        val text = rawJson.trim()
+        if (text.isEmpty()) return entryCount
+
+        val parsedDialects = linkedMapOf<String, DialectGloss>().apply {
+            defaultDialects.forEach { put("${it.colloquialNorm}::${it.dialectRegion}", it) }
+        }
+        val parsedEntries = linkedMapOf<String, RareAnswerEntry>().apply {
+            defaultEntries.forEach { put(it.termNorm, it) }
+        }
+
+        val objRegex = Regex("\\{([^{}]*)\\}")
+        val fieldRegex = Regex("\"([^\"]+)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+
+        objRegex.findAll(text).forEach { match ->
+            val fields = linkedMapOf<String, String>()
+            fieldRegex.findAll(match.groupValues[1]).forEach { f ->
+                fields[f.groupValues[1]] = f.groupValues[2].replace("\\\"", "\"").trim()
+            }
+            val colloquial = fields["colloquial"].orEmpty()
+            val region = fields["region"].orEmpty()
+            val fusha = fields["fusha"].orEmpty()
+            if (colloquial.isNotEmpty() && fusha.isNotEmpty()) {
+                val gloss = DialectGloss(
+                    colloquialNorm = normalizeArabic(colloquial),
+                    dialectRegion = region.ifBlank { "عربية" },
+                    fushaEquivalent = fusha,
+                )
+                parsedDialects["${gloss.colloquialNorm}::${gloss.dialectRegion}"] = gloss
+            }
+
+            val term = fields["term"].orEmpty()
+            val root = fields["root"].orEmpty()
+            val tag = fields["tag"].orEmpty()
+            val clue = fields["clue"].orEmpty()
+            if (term.isNotEmpty() && clue.isNotEmpty()) {
+                val e = entry(
+                    term = term,
+                    root = root.ifBlank { normalizeArabic(term).take(3) },
+                    tag = tag.ifBlank { "فصحى" },
+                    clue = clue,
+                )
+                parsedEntries[e.termNorm] = e
+            }
+        }
+
+        dialectGlossary = parsedDialects.values.toList()
+        rareAnswersIndex = parsedEntries.values.toList()
+        isSeedAssetMerged = true
+        return entryCount
     }
 
     private fun entry(term: String, root: String, tag: String, clue: String): RareAnswerEntry {
@@ -141,7 +207,7 @@ object ArabicRareLexiconIndex {
             }
         }
 
-        // 2. Rare answers index matching (meaning, root, tag, or term)
+        // 2. Rare & Fusha entries index matching (meaning, root, tag, or term)
         val bareTokens = tokens.map { it.removePrefix("ال") }.filter { it.length >= 2 }
         for (item in rareAnswersIndex) {
             val itemBare = item.termNorm.removePrefix("ال")

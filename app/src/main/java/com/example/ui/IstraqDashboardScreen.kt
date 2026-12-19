@@ -118,6 +118,12 @@ fun IstraqDashboardScreen(
     onFetchModels: (AiProvider, String, String) -> Unit,
     onTestConnection: (AiProvider, String, String, String) -> Unit,
     onClearConnectionTest: () -> Unit,
+    onSkipOnboarding: () -> Unit,
+    onOpenAiStudioKeyPage: () -> Unit,
+    onReadClipboard: () -> String,
+    onSaveOnboardingApiKey: (String) -> Unit,
+    onFinishOnboarding: () -> Unit,
+    onReplayOnboarding: () -> Unit,
     onSaveAllSettings: (
         provider: AiProvider,
         apiKey: String,
@@ -140,6 +146,18 @@ fun IstraqDashboardScreen(
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showKnowledgeSheet by remember { mutableStateOf(false) }
     var editingExample by remember { mutableStateOf<LearnedExample?>(null) }
+
+    if (!uiState.isOnboardingCompleted || uiState.showOnboardingReplay) {
+        OnboardingScreen(
+            uiState = uiState,
+            onSkipAll = onSkipOnboarding,
+            onOpenApiKeyPage = onOpenAiStudioKeyPage,
+            onReadClipboard = onReadClipboard,
+            onSaveGeminiApiKey = onSaveOnboardingApiKey,
+            onFinish = onFinishOnboarding,
+        )
+        return
+    }
 
     if (showSettingsScreen) {
         SettingsScreen(
@@ -168,6 +186,10 @@ fun IstraqDashboardScreen(
             onImportTessDataClick = onImportTessDataClick,
             onOpenKnowledgeMemory = {
                 showKnowledgeSheet = true
+            },
+            onReplayOnboarding = {
+                showSettingsScreen = false
+                onReplayOnboarding()
             },
             onCopyCrashLog = { log ->
                 onCopyText(log)
@@ -560,7 +582,14 @@ private fun PrimaryControlBlock(
             uiState.imageAnalysisResult?.let { result ->
                 InlineImageAnalysisCard(
                     result = result,
-                    onCopy = { onCopyText(result.answer) },
+                    onCopy = {
+                        val toCopy = if (result.isError) {
+                            result.technicalDetails.ifBlank { result.answer }
+                        } else {
+                            result.answer
+                        }
+                        onCopyText(toCopy)
+                    },
                     onDismiss = onDismissImageResult,
                 )
             }
@@ -624,7 +653,25 @@ private fun InlineImageAnalysisCard(
                     color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!result.isError) {
+                    if (result.isError) {
+                        TextButton(
+                            onClick = onCopy,
+                            modifier = Modifier.testTag("inline_copy_error_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "نسخ الخطأ",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    } else {
                         IconButton(onClick = onCopy) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy,
@@ -647,9 +694,9 @@ private fun InlineImageAnalysisCard(
                 style = MaterialTheme.typography.titleLarge,
                 color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
             )
-            if (result.heard.isNotBlank() && !result.isError) {
+            if (result.heard.isNotBlank()) {
                 Text(
-                    text = "المستخرج: ${result.heard}",
+                    text = if (result.isError) "النص: ${result.heard}" else "المستخرج: ${result.heard}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,

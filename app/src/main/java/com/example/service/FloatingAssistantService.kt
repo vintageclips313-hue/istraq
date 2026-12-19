@@ -27,6 +27,7 @@ import com.example.R
 import com.example.data.AppContainer
 import com.example.domain.model.AssistantOverlayState
 import com.example.domain.model.ScreenCaptureMode
+import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.media.AudioRecorderHelper
 import com.example.media.OfflineArabicSttEngine
@@ -242,7 +243,10 @@ class FloatingAssistantService : Service() {
                 },
                 onError = { errMsg ->
                     usingLiveSpeechRecognizer = false
-                    presentErrorCard(errMsg)
+                    presentErrorCard(
+                        message = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على الصوت"),
+                        technicalDetails = errMsg,
+                    )
                     overlayController.setPillState(PillState.IDLE)
                 },
             )
@@ -279,12 +283,14 @@ class FloatingAssistantService : Service() {
                     alternatives = result.alternatives,
                     elapsedMs = result.elapsedMs,
                     isError = result.isError,
+                    technicalDetails = result.technicalDetails,
                 )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 AppContainer.crashLogManager.recordNonFatal("solveFromSpokenText", t)
-                presentErrorCard(friendlyErrorMessage(t, "تعذر معالجة السؤال النصي"))
+                val err = sanitizeThrowable(t, "تعذر معالجة السؤال النصي")
+                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails, heard = spokenText)
             } finally {
                 overlayController.setPillState(PillState.IDLE)
             }
@@ -316,12 +322,14 @@ class FloatingAssistantService : Service() {
                     alternatives = result.alternatives,
                     elapsedMs = result.elapsedMs,
                     isError = result.isError,
+                    technicalDetails = result.technicalDetails,
                 )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 AppContainer.crashLogManager.recordNonFatal("stopQuestionRecordingAndSolve", t)
-                presentErrorCard(friendlyErrorMessage(t, "تعذر إرسال التسجيل الصوتي"))
+                val err = sanitizeThrowable(t, "تعذر إرسال التسجيل الصوتي")
+                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
             } finally {
                 audioRecorder.deleteFile(audioFile)
                 overlayController.setPillState(PillState.IDLE)
@@ -406,7 +414,11 @@ class FloatingAssistantService : Service() {
                 onError = { errMsg ->
                     usingLiveSpeechRecognizer = false
                     pendingCorrectionContext = null
-                    presentErrorCard(errMsg)
+                    presentErrorCard(
+                        message = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على التصحيح الصوتي"),
+                        technicalDetails = errMsg,
+                        heard = ctx.heard,
+                    )
                     overlayController.setPillState(PillState.IDLE)
                 },
             )
@@ -483,7 +495,11 @@ class FloatingAssistantService : Service() {
                     existingRejected = ctx.existingRejected,
                 )
                 if (correction.isError) {
-                    presentErrorCard(correction.answer)
+                    presentErrorCard(
+                        message = correction.answer,
+                        technicalDetails = correction.technicalDetails,
+                        heard = correction.heard,
+                    )
                 } else {
                     copyToClipboard(correction.answer)
                     overlayController.showLearnedFlashAndClose(correction.answer)
@@ -493,7 +509,8 @@ class FloatingAssistantService : Service() {
                 throw ce
             } catch (t: Throwable) {
                 AppContainer.crashLogManager.recordNonFatal("stopCorrectionRecordingAndSave", t)
-                presentErrorCard(friendlyErrorMessage(t, "تعذر حفظ التصحيح الصوتي"))
+                val err = sanitizeThrowable(t, "تعذر حفظ التصحيح الصوتي")
+                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails, heard = ctx.heard)
             } finally {
                 audioRecorder.deleteFile(audioFile)
                 overlayController.setPillState(PillState.IDLE)
@@ -567,7 +584,8 @@ class FloatingAssistantService : Service() {
             } catch (t: Throwable) {
                 overlayController.setOverlayVisibleForScreenshot(true)
                 AppContainer.crashLogManager.recordNonFatal("captureSingleFrameAccessibility", t)
-                presentErrorCard(friendlyErrorMessage(t, getString(R.string.vision_capture_failed)))
+                val err = sanitizeThrowable(t, getString(R.string.vision_capture_failed))
+                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
                 overlayController.setPillState(PillState.IDLE)
             }
         }
@@ -620,7 +638,8 @@ class FloatingAssistantService : Service() {
                 startForegroundCompat(includeMediaProjection = false)
                 overlayController.setOverlayVisibleForScreenshot(true)
                 AppContainer.crashLogManager.recordNonFatal("captureSingleFrameMediaProjection", t)
-                presentErrorCard(friendlyErrorMessage(t, getString(R.string.vision_capture_failed)))
+                val err = sanitizeThrowable(t, getString(R.string.vision_capture_failed))
+                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
                 overlayController.setPillState(PillState.IDLE)
             }
         }
@@ -642,12 +661,14 @@ class FloatingAssistantService : Service() {
                 alternatives = result.alternatives,
                 elapsedMs = result.elapsedMs,
                 isError = result.isError,
+                technicalDetails = result.technicalDetails,
             )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             AppContainer.crashLogManager.recordNonFatal("solveCapturedJpeg", t)
-            presentErrorCard(friendlyErrorMessage(t, "تعذر تحليل لقطة الشاشة"))
+            val err = sanitizeThrowable(t, "تعذر تحليل لقطة الشاشة")
+            presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
         } finally {
             overlayController.setPillState(PillState.IDLE)
         }
@@ -660,6 +681,7 @@ class FloatingAssistantService : Service() {
         alternatives: List<String>,
         elapsedMs: Long,
         isError: Boolean,
+        technicalDetails: String = "",
     ) {
         if (!isError && answer.isNotBlank()) {
             copyToClipboard(answer)
@@ -681,6 +703,7 @@ class FloatingAssistantService : Service() {
                 alternatives = alternatives,
                 elapsedMs = elapsedMs,
                 isError = isError,
+                technicalDetails = technicalDetails,
             )
         )
         overlayController.showResult(
@@ -691,17 +714,23 @@ class FloatingAssistantService : Service() {
             elapsedMs = elapsedMs,
             isError = isError,
             removeHamza = removeHamza,
+            technicalDetails = technicalDetails,
         )
     }
 
-    private fun presentErrorCard(message: String) {
+    private fun presentErrorCard(
+        message: String,
+        technicalDetails: String = "",
+        heard: String = "",
+    ) {
         presentResult(
             answer = message.ifBlank { "حدث خطأ غير متوقع" },
             topic = "تنبيه",
-            heard = "",
+            heard = heard,
             alternatives = emptyList(),
             elapsedMs = 0L,
             isError = true,
+            technicalDetails = technicalDetails,
         )
     }
 
@@ -710,14 +739,20 @@ class FloatingAssistantService : Service() {
             block()
         } catch (t: Throwable) {
             AppContainer.crashLogManager.recordNonFatal("FloatingService.$actionTag", t)
-            presentErrorCard(friendlyErrorMessage(t, "حدث خطأ داخلي وتمت حماية التطبيق من الإغلاق"))
+            val err = sanitizeThrowable(t, "حدث خطأ داخلي وتمت حماية التطبيق من الإغلاق")
+            presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
             overlayController.setPillState(PillState.IDLE)
         }
     }
 
-    private fun friendlyErrorMessage(t: Throwable, fallback: String): String {
-        val msg = t.localizedMessage?.trim().orEmpty()
-        return if (msg.isNotEmpty()) "$fallback: ${msg.take(120)}" else fallback
+    private fun sanitizeThrowable(t: Throwable, fallback: String): UserErrorSanitizer.SanitizedError {
+        val snap = runCatching { AppContainer.preferencesRepository.currentSnapshot() }.getOrNull()
+        return UserErrorSanitizer.fromThrowable(
+            t = t,
+            providerLabel = snap?.selectedProvider?.displayNameAr.orEmpty(),
+            modelName = snap?.activeModelName.orEmpty(),
+            fallbackMessage = fallback,
+        )
     }
 
     private fun startVadSilenceMonitor(isCorrection: Boolean) {

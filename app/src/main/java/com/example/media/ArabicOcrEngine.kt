@@ -111,14 +111,30 @@ class ArabicOcrEngine(
         }
     }
 
+    fun warmUpTrainedDataIfPresent(): Boolean {
+        return ensureTrainedDataOnDisk()
+    }
+
     private fun ensureTrainedDataOnDisk(): Boolean {
         if (hasValidTrainedDataFile()) return true
         return runCatching {
+            if (!hasBundledAssetFile()) return false
             if (!tessDataDir.exists()) tessDataDir.mkdirs()
+            val tempFile = File(tessDataDir, "$ARA_TRAINED_DATA_FILE.tmp")
+            if (tempFile.exists()) tempFile.delete()
             appContext.assets.open("$TESSDATA_DIR/$ARA_TRAINED_DATA_FILE").use { input ->
-                FileOutputStream(trainedDataFile).use { output ->
+                FileOutputStream(tempFile).use { output ->
                     input.copyTo(output, bufferSize = 32_768)
                 }
+            }
+            if (tempFile.length() < MIN_TRAINEDDATA_BYTES) {
+                tempFile.delete()
+                return false
+            }
+            if (trainedDataFile.exists()) trainedDataFile.delete()
+            if (!tempFile.renameTo(trainedDataFile)) {
+                tempFile.copyTo(trainedDataFile, overwrite = true)
+                tempFile.delete()
             }
             hasValidTrainedDataFile()
         }.getOrDefault(false)

@@ -26,6 +26,7 @@ import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
@@ -90,6 +91,8 @@ data class MainUiState(
     val tessOcrReady: Boolean = false,
     val isAnalyzingImage: Boolean = false,
     val imageAnalysisResult: VoiceQueryResult? = null,
+    val isOnboardingCompleted: Boolean = true,
+    val showOnboardingReplay: Boolean = false,
 ) {
     val activeGuideLabel: String
         get() = importedFileName.substringBeforeLast('.').trim().ifEmpty { "عام" }
@@ -99,6 +102,7 @@ data class ImportResult(
     val success: Boolean,
     val count: Int = 0,
     val fileName: String = "",
+    val errorMessage: String = "",
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -124,6 +128,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _tessOcrReady = MutableStateFlow(ocrEngine.isReady())
     private val _isAnalyzingImage = MutableStateFlow(false)
     private val _imageAnalysisResult = MutableStateFlow<VoiceQueryResult?>(null)
+    private val _showOnboardingReplay = MutableStateFlow(false)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            ocrEngine.warmUpTrainedDataIfPresent()
+            _tessOcrReady.value = ocrEngine.isReady()
+        }
+    }
 
     private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
@@ -155,12 +167,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _tessOcrReady,
         _isAnalyzingImage,
         _imageAnalysisResult,
-    ) { voskReady, tessReady, analyzing, imageRes ->
+        _showOnboardingReplay,
+    ) { voskReady, tessReady, analyzing, imageRes, replay ->
         EngineBundle(
             voskReady = voskReady,
             tessOcrReady = tessReady,
             isAnalyzingImage = analyzing,
             imageAnalysisResult = imageRes,
+            showOnboardingReplay = replay,
         )
     }
 
@@ -202,6 +216,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tessOcrReady = engine.tessOcrReady,
             isAnalyzingImage = engine.isAnalyzingImage,
             imageAnalysisResult = engine.imageAnalysisResult,
+            isOnboardingCompleted = snapshot.isOnboardingCompleted,
+            showOnboardingReplay = engine.showOnboardingReplay,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -222,6 +238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tessOcrReady: Boolean,
         val isAnalyzingImage: Boolean,
         val imageAnalysisResult: VoiceQueryResult?,
+        val showOnboardingReplay: Boolean,
     )
 
     private fun buildInitialState(app: Application): MainUiState {
@@ -256,6 +273,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastCrashLog = crashLogManager.readCrashLog(),
             voskReady = offlineSttChecker.isVoskModelAvailable(),
             tessOcrReady = ocrEngine.isReady(),
+            isOnboardingCompleted = snap.isOnboardingCompleted,
+            showOnboardingReplay = false,
         )
     }
 
@@ -265,6 +284,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastCrashLog.value = crashLogManager.readCrashLog()
         _voskReady.value = offlineSttChecker.isVoskModelAvailable()
         _tessOcrReady.value = ocrEngine.isReady()
+    }
+
+    fun completeOnboarding() {
+        prefsRepo.setOnboardingCompleted(true)
+        _showOnboardingReplay.value = false
+    }
+
+    fun openOnboardingReplay() {
+        viewModelScope.launch(Dispatchers.IO) {
+            ocrEngine.warmUpTrainedDataIfPresent()
+            _tessOcrReady.value = ocrEngine.isReady()
+        }
+        _showOnboardingReplay.value = true
+    }
+
+    fun saveOnboardingGeminiKey(apiKey: String) {
+        val snap = prefsRepo.currentSnapshot()
+        val model = snap.providerModels[AiProvider.GEMINI]?.ifBlank { AiProvider.GEMINI.defaultModel }
+            ?: AiProvider.GEMINI.defaultModel
+        prefsRepo.saveProviderConfig(
+            provider = AiProvider.GEMINI,
+            apiKey = apiKey.trim(),
+            modelName = model,
+            customBaseUrl = snap.customBaseUrl,
+        )
+    }
+
+    fun readClipboardText(): String {
+        val app = getApplication<Application>()
+        return runCatching {
+            val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString().orEmpty()
+        }.getOrDefault("")
     }
 
     fun clearCrashLog() {
@@ -297,11 +349,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw ce
             } catch (t: Throwable) {
                 crashLogManager.recordNonFatal("MainViewModel.analyzeImageUri", t)
+                val snap = prefsRepo.currentSnapshot()
+                val err = UserErrorSanitizer.fromThrowable(
+                    t = t,
+                    providerLabel = snap.selectedProvider.displayNameAr,
+                    modelName = snap.activeModelName,
+                    fallbackMessage = "تعذر تحليل الصورة",
+                )
                 _imageAnalysisResult.value = VoiceQueryResult(
-                    answer = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "تعذر تحليل الصورة",
+                    answer = err.userMessage,
                     topic = "تنبيه",
                     elapsedMs = 0L,
                     isError = true,
+                    technicalDetails = err.technicalDetails,
                 )
             } finally {
                 _isAnalyzingImage.value = false
@@ -446,23 +506,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.readText()
             }.orEmpty()
             val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "حزمة مخصّصة" }
-            val pack = importGuideUseCase.parsePack(content, fallbackTitle = fallbackTitle)
-            if (pack.topics.isEmpty() && pack.systemInstruction.isBlank()) {
-                ImportResult(success = false)
-            } else {
-                prefsRepo.mergeImportedTopics(
-                    topics = pack.topics,
-                    fileName = pack.packName.ifBlank { fileName },
-                    guideInstruction = pack.systemInstruction,
-                )
-                ImportResult(
-                    success = true,
-                    count = pack.topics.size,
-                    fileName = pack.packName.ifBlank { fileName },
-                )
-            }
+            val packResult = importGuideUseCase.parseJsonPackStrict(
+                rawContent = content,
+                fileName = fileName,
+                fallbackTitle = fallbackTitle,
+            )
+            packResult.fold(
+                onSuccess = { pack ->
+                    prefsRepo.mergeImportedTopics(
+                        topics = pack.topics,
+                        fileName = pack.packName.ifBlank { fileName },
+                        guideInstruction = pack.systemInstruction,
+                    )
+                    ImportResult(
+                        success = true,
+                        count = pack.topics.size,
+                        fileName = pack.packName.ifBlank { fileName },
+                    )
+                },
+                onFailure = { err ->
+                    ImportResult(
+                        success = false,
+                        fileName = fileName,
+                        errorMessage = err.localizedMessage ?: "صيغة الملف غير مدعومة، يُقبل ملف .json فقط",
+                    )
+                },
+            )
         } catch (_: Exception) {
-            ImportResult(success = false)
+            ImportResult(
+                success = false,
+                errorMessage = "تعذر قراءة ملف JSON المحدد",
+            )
         }
     }
 

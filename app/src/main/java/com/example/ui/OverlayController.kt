@@ -92,9 +92,13 @@ class OverlayController(
     private var accessibilityCtaButton: TextView? = null
     private var feedbackRow: LinearLayout? = null
     private var actionsRow: LinearLayout? = null
+    private var copyActionButton: TextView? = null
+    private var ignoreActionButton: TextView? = null
 
     private var currentState: PillState = PillState.IDLE
     private var currentDisplayedAnswer: String = ""
+    private var currentTechnicalDetails: String = ""
+    private var currentIsError: Boolean = false
     private var currentRemoveHamza: Boolean = false
     private var pendingAccessibilityAction: (() -> Unit)? = null
 
@@ -562,6 +566,9 @@ class OverlayController(
     fun showAccessibilityActivationAlert(onOpenAccessibility: () -> Unit) = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
         pendingAccessibilityAction = onOpenAccessibility
+        currentIsError = false
+        currentTechnicalDetails = ""
+        currentDisplayedAnswer = context.getString(R.string.accessibility_required_message)
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
         applyObsidianCardStyle(card, borderColor = 0xFFD4AF37.toInt())
@@ -585,6 +592,8 @@ class OverlayController(
         alternativesScroll?.visibility = View.GONE
         accessibilityCtaButton?.visibility = View.VISIBLE
         feedbackRow?.visibility = View.GONE
+        copyActionButton?.text = context.getString(R.string.action_copy)
+        ignoreActionButton?.visibility = View.VISIBLE
         actionsRow?.visibility = View.VISIBLE
 
         card.visibility = View.VISIBLE
@@ -600,9 +609,12 @@ class OverlayController(
         elapsedMs: Long,
         isError: Boolean,
         removeHamza: Boolean,
+        technicalDetails: String = "",
     ) = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
         currentDisplayedAnswer = answer
+        currentTechnicalDetails = technicalDetails
+        currentIsError = isError
         currentRemoveHamza = removeHamza
         pendingAccessibilityAction = null
         ensureResultCard()
@@ -639,9 +651,9 @@ class OverlayController(
             setTextColor(if (isError) 0xFFEF4444.toInt() else 0xFFF6F2E9.toInt())
         }
 
-        if (!isError && heard.isNotBlank()) {
+        if (heard.isNotBlank()) {
             heardTextView?.apply {
-                text = "المسموع: $heard"
+                text = if (isError) "النص: $heard" else "المسموع: $heard"
                 visibility = View.VISIBLE
             }
         } else {
@@ -651,6 +663,8 @@ class OverlayController(
         renderAlternatives(if (isError) emptyList() else alternatives)
 
         feedbackRow?.visibility = if (isError) View.GONE else View.VISIBLE
+        copyActionButton?.text = if (isError) "نسخ الخطأ" else context.getString(R.string.action_copy)
+        ignoreActionButton?.visibility = if (isError) View.GONE else View.VISIBLE
         actionsRow?.visibility = View.VISIBLE
 
         card.visibility = View.VISIBLE
@@ -1019,12 +1033,18 @@ class OverlayController(
             weight = 0.85f,
             textSizeSp = 14f,
         ) {
-            if (currentDisplayedAnswer.isNotBlank()) {
-                onCopyClick(currentDisplayedAnswer)
+            val toCopy = if (currentIsError) {
+                currentTechnicalDetails.ifBlank { currentDisplayedAnswer }
+            } else {
+                currentDisplayedAnswer
+            }
+            if (toCopy.isNotBlank()) {
+                onCopyClick(toCopy)
             }
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
         }
+        copyActionButton = copyBtn
 
         val ignoreBtn = createActionButton(
             label = context.getString(R.string.action_misheard_ignore),
@@ -1038,6 +1058,7 @@ class OverlayController(
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
         }
+        ignoreActionButton = ignoreBtn
 
         val hideBtn = createActionButton(
             label = context.getString(R.string.action_hide),

@@ -18,6 +18,7 @@ interface PreferencesRepository {
     val state: StateFlow<PreferencesSnapshot>
     fun currentSnapshot(): PreferencesSnapshot
 
+    fun setOnboardingCompleted(completed: Boolean)
     fun setRemoveHamza(removeHamza: Boolean)
     fun setManualTopic(topic: String)
     fun setUseGoogleSearch(enabled: Boolean)

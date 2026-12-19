@@ -147,7 +147,9 @@ class ManageSessionContextUseCase {
             val runtimeTopics = learnedTopics.filterNot { it.fromFile }
 
             if (fileTopics.isNotEmpty()) {
-                sb.appendLine("دليل أنواع الأسئلة المخصّص النشط (طابق بداية السؤال أو موضوعه مع أحد هذه الأنواع):")
+                sb.appendLine("دليل التخصيص النشط (مرجع ذكي غير مقيد):")
+                sb.appendLine("- إذا طابق السؤال مجال الدليل المخصّص، التزم بقواعده وصنّفه تحت النوع المطابق.")
+                sb.appendLine("- أما إذا خرج السؤال بوضوح عن مجال الدليل (مثل سؤال في الشعر أو الفيزياء أثناء تفعيل دليل للتاريخ)، فتجاوز التخصيص تلقائياً وأجب بدقة في المجال الجديد، واكتب اسم المجال الجديد في حقل \"topic\".")
                 fileTopics.forEach { entry ->
                     sb.append("- النوع: ").append(entry.name)
                     if (entry.description.isNotBlank()) {

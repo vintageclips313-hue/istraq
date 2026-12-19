@@ -64,13 +64,18 @@ class GatewayRouter(
                 spokenText = transcript,
                 isVision = false,
             )
-            executeWithValidation(
+            val result = executeWithValidation(
                 payload = QueryPayload.Text(transcript),
                 prompt = prompt,
                 contextHint = contextHint,
                 config = enrichedConfig,
                 startMs = startMs,
             )
+            if (result.heard.isBlank() && transcript.isNotEmpty()) {
+                result.copy(heard = transcript)
+            } else {
+                result
+            }
         }
     }
 
@@ -95,7 +100,7 @@ class GatewayRouter(
             config = enrichedConfig,
             startMs = startMs,
         )
-        if (!result.isError && result.heard.isBlank() && cleanSpoken.isNotEmpty()) {
+        if (result.heard.isBlank() && cleanSpoken.isNotEmpty()) {
             result.copy(heard = cleanSpoken)
         } else {
             result
@@ -373,6 +378,7 @@ class GatewayRouter(
         }
         appendLine()
         appendLine("[التنسيق الإلزامي للإجابة]:")
+        appendLine("- في \"topic\": اكتب المجال الفعلي للسؤال؛ وإن خرج السؤال عن مجال الدليل المخصّص فأجب في المجال الجديد واكتب اسمه مباشرة (مثل: شعر، تاريخ، علوم، لغة).")
         appendLine("- في \"answer\": اكتب الإجابة النهائية المختصرة فقط (كلمة، مصطلح، أو زوج مفصول بـ / في ألغاز الكلمات) دون مقدمات أو شرح أو نقطة ختامية.")
         append("أرجع كائن JSON فقط بهذا الشكل: {\"heard\":\"...\",\"topic\":\"...\",\"check\":\"...\",\"answer\":\"...\",\"alternatives\":[\"...\",\"...\"]}")
     }

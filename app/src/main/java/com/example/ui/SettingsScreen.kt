@@ -95,6 +95,7 @@ fun SettingsScreen(
     onDeleteLexiconClick: () -> Unit,
     onImportTessDataClick: () -> Unit,
     onOpenKnowledgeMemory: () -> Unit,
+    onReplayOnboarding: () -> Unit,
     onCopyCrashLog: (String) -> Unit,
     onClearCrashLog: () -> Unit,
     onFetchModels: (AiProvider, String, String) -> Unit,
@@ -376,7 +377,7 @@ fun SettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "استيراد دليل",
+                                        text = "استيراد دليل JSON",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1,
                                     )
@@ -431,6 +432,31 @@ fun SettingsScreen(
                                 Text(
                                     text = "ذاكرة التعلّم (${uiState.learnedExamples.size}) • تصدير / استيراد",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onReplayOnboarding,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_replay_onboarding_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "إعادة عرض الدليل الإرشادي",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

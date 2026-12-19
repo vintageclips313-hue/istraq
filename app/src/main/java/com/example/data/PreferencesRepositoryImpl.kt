@@ -176,6 +176,11 @@ class PreferencesRepositoryImpl(
         }.getOrDefault(emptyList())
     }
 
+    override fun setOnboardingCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
     override fun setRemoveHamza(removeHamza: Boolean) {
         prefs.edit().putBoolean(KEY_REMOVE_HAMZA, removeHamza).apply()
         _state.value = buildSnapshotFromCache()
@@ -491,6 +496,7 @@ class PreferencesRepositoryImpl(
                 .ifEmpty { provider.defaultModel }
         }
         return PreferencesSnapshot(
+            isOnboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false),
             removeHamza = prefs.getBoolean(KEY_REMOVE_HAMZA, false),
             selectedProvider = selectedProvider,
             providerApiKeys = apiKeys,
@@ -588,6 +594,7 @@ class PreferencesRepositoryImpl(
     companion object {
         private const val TAG = "PreferencesRepoImpl"
         private const val PREFS_NAME = "istraq_prefs"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_ROOM_MIGRATED_V1 = "room_migrated_v1"
         private const val KEY_REMOVE_HAMZA = "remove_hamza"
         private const val KEY_LEGACY_API_KEY = "api_key"

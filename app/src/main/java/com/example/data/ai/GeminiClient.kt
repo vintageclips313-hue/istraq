@@ -6,12 +6,12 @@ import android.util.Log
 import com.example.domain.model.AiProvider
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
+import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FirebaseAIException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
@@ -41,7 +41,7 @@ class GeminiClient(
         Schema.obj(
             properties = mapOf(
                 "heard" to Schema.string(description = "تفريغ دقيق للسؤال كما سُمع أو قُرئ"),
-                "topic" to Schema.string(description = "تصنيف السؤال المطابق للدليل أو المجال العام"),
+                "topic" to Schema.string(description = "تصنيف السؤال المطابق للدليل أو المجال الحقيقي للسؤال"),
                 "check" to Schema.string(description = "تحقق منطقي وجذري مختصر"),
                 "answer" to Schema.string(description = "الإجابة النهائية الصحيحة فقط بأقل كلمات ممكنة دون شرح أو نقطة"),
                 "alternatives" to Schema.array(
@@ -107,7 +107,14 @@ class GeminiClient(
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                if (!resp.isSuccessful) {
+                    val sanitized = UserErrorSanitizer.fromHttpFailure(
+                        code = resp.code,
+                        responseBody = body,
+                        providerLabel = AiProvider.GEMINI.displayNameAr,
+                    )
+                    error("${sanitized.userMessage} | ${sanitized.technicalDetails}")
+                }
                 val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
                 val list = buildList {
                     for (i in 0 until arr.length()) {
@@ -169,6 +176,13 @@ class GeminiClient(
         }
     }
 
+    private fun fallbackModelsChain(primaryModel: String): List<String> {
+        return listOf(
+            PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
+            STABLE_FAST_BACKUP_MODEL,
+        ).distinct().filter { it != primaryModel }
+    }
+
     private suspend fun askViaFirebase(
         payload: QueryPayload,
         promptText: String,
@@ -188,14 +202,13 @@ class GeminiClient(
         }
 
         val primary = buildFirebaseModel(modelName, useGoogleSearch, thinkingMode, schema)
-        val fallbackModel = if (modelName == PreferencesSnapshot.FALLBACK_GEMINI_MODEL) {
-            null
-        } else {
-            buildFirebaseModel(PreferencesSnapshot.FALLBACK_GEMINI_MODEL, useGoogleSearch, thinkingMode, schema)
+        val fallbackThinking = if (thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+        val fallbacks = fallbackModelsChain(modelName).map { candidate ->
+            buildFirebaseModel(candidate, useGoogleSearch, fallbackThinking, schema)
         }
 
         return try {
-            val rawJson = runWithFallback(primary, fallbackModel) { model ->
+            val rawJson = runWithFallback(primary, fallbacks) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(inputContent).collect { chunk ->
                     val delta = chunk.text
@@ -220,38 +233,71 @@ class GeminiClient(
                 )
             }
             val elapsed = SystemClock.elapsedRealtime() - startMs
-            if (t is TimeoutCancellationException) {
-                VoiceQueryResult("انتهت مهلة الاتصال، حاول مجدداً", "عام", elapsedMs = elapsed, isError = true)
-            } else {
-                Log.e(TAG, "Firebase AI Logic error", t)
-                val msg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "تعذر الاتصال بنموذج الذكاء الاصطناعي"
-                VoiceQueryResult(msg, "عام", elapsedMs = elapsed, isError = true)
-            }
+            Log.e(TAG, "Firebase AI Logic error", t)
+            val sanitized = UserErrorSanitizer.fromThrowable(
+                t = t,
+                providerLabel = AiProvider.GEMINI.displayNameAr,
+                modelName = modelName,
+                fallbackMessage = if (t is TimeoutCancellationException) {
+                    "انتهت مهلة الاتصال، أعد المحاولة"
+                } else {
+                    "تعذر الاتصال بخدمة الذكاء الاصطناعي"
+                },
+            )
+            VoiceQueryResult(
+                answer = sanitized.userMessage,
+                topic = "تنبيه",
+                elapsedMs = elapsed,
+                isError = true,
+                technicalDetails = sanitized.technicalDetails,
+            )
         }
     }
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
-        fallback: GenerativeModel?,
+        fallbacks: List<GenerativeModel>,
         block: suspend (GenerativeModel) -> T,
     ): T {
-        val primaryTimeout = if (fallback == null) 40_000L else PRIMARY_TIMEOUT_MS
+        val primaryTimeout = if (fallbacks.isEmpty()) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        var lastError: Throwable
         try {
             return withTimeout(primaryTimeout) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            if (fallback == null) throw e
+            lastError = e
+            if (fallbacks.isEmpty()) throw e
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            if (fallback == null || !isTransientAiFailure(e)) throw e
+            lastError = e
+            if (fallbacks.isEmpty() || !isTransientAiFailure(e)) throw e
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+
+        for (backup in fallbacks) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return withTimeout(FALLBACK_TIMEOUT_MS) { block(backup) }
+            } catch (ce: CancellationException) {
+                if (ce !is TimeoutCancellationException) throw ce
+                currentCoroutineContext().ensureActive()
+                lastError = ce
+            } catch (e: Exception) {
+                lastError = e
+                if (!isTransientAiFailure(e)) throw e
+            }
+        }
+        throw lastError
     }
 
-    private data class RestOutcome(val isSuccess: Boolean, val code: Int, val body: String)
+    private data class RestOutcome(
+        val isSuccess: Boolean,
+        val code: Int,
+        val body: String,
+        val modelUsed: String,
+    )
 
-    private fun askViaRest(
+    private suspend fun askViaRest(
         payload: QueryPayload,
         promptText: String,
         apiKey: String,
@@ -260,46 +306,83 @@ class GeminiClient(
         thinkingMode: ThinkingMode,
         startMs: Long,
     ): VoiceQueryResult {
-        return try {
-            var response = executeRestCall(payload, promptText, apiKey, modelName, useGoogleSearch, thinkingMode)
+        val fallbackThinking = if (thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+        var lastThrown: Throwable? = null
+        var lastOutcome: RestOutcome? = null
+
+        val primaryTimeout = if (fallbackModelsChain(modelName).isEmpty()) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        try {
+            var response = withTimeout(primaryTimeout) {
+                executeRestCall(payload, promptText, apiKey, modelName, useGoogleSearch, thinkingMode)
+            }
             if (!response.isSuccess && useGoogleSearch && shouldRetryRestWithoutSearch(response.code, response.body)) {
-                response = executeRestCall(payload, promptText, apiKey, modelName, false, thinkingMode)
+                response = withTimeout(primaryTimeout) {
+                    executeRestCall(payload, promptText, apiKey, modelName, false, thinkingMode)
+                }
             }
-            if (!response.isSuccess && response.code in setOf(429, 503, 504) && modelName != PreferencesSnapshot.FALLBACK_GEMINI_MODEL) {
-                Log.w(TAG, "Gemini REST transient ${response.code} on $modelName; falling back to ${PreferencesSnapshot.FALLBACK_GEMINI_MODEL}")
-                val fallbackResp = executeRestCall(
-                    payload = payload,
-                    promptText = promptText,
-                    apiKey = apiKey,
-                    modelName = PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
-                    includeSearchTool = useGoogleSearch,
-                    thinkingMode = ThinkingMode.FAST,
-                )
-                return mapRestOutcome(fallbackResp, SystemClock.elapsedRealtime() - startMs)
+            if (response.isSuccess || response.code !in TRANSIENT_HTTP_CODES) {
+                return mapRestOutcome(response, SystemClock.elapsedRealtime() - startMs)
             }
-            mapRestOutcome(response, SystemClock.elapsedRealtime() - startMs)
+            lastOutcome = response
         } catch (ce: CancellationException) {
-            throw ce
+            if (ce !is TimeoutCancellationException) throw ce
+            currentCoroutineContext().ensureActive()
+            lastThrown = ce
         } catch (t: Throwable) {
-            if (modelName != PreferencesSnapshot.FALLBACK_GEMINI_MODEL) {
-                val fallbackAttempt = runCatching {
+            lastThrown = t
+            if (isNonTransientClientError(t)) {
+                val sanitized = UserErrorSanitizer.fromThrowable(t, AiProvider.GEMINI.displayNameAr, modelName)
+                return VoiceQueryResult(
+                    answer = sanitized.userMessage,
+                    topic = "تنبيه",
+                    elapsedMs = SystemClock.elapsedRealtime() - startMs,
+                    isError = true,
+                    technicalDetails = sanitized.technicalDetails,
+                )
+            }
+        }
+
+        // AUTO_SMART / transient 429 or 503 fallback chain starting with fast & stable models
+        for (backupModel in fallbackModelsChain(modelName)) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Gemini REST fallback triggered -> $backupModel (after ${lastOutcome?.code ?: lastThrown?.javaClass?.simpleName})")
+            try {
+                val backupResp = withTimeout(FALLBACK_TIMEOUT_MS) {
                     executeRestCall(
                         payload = payload,
                         promptText = promptText,
                         apiKey = apiKey,
-                        modelName = PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
+                        modelName = backupModel,
                         includeSearchTool = false,
-                        thinkingMode = ThinkingMode.FAST,
+                        thinkingMode = fallbackThinking,
                     )
-                }.getOrNull()
-                if (fallbackAttempt != null && fallbackAttempt.isSuccess) {
-                    return mapRestOutcome(fallbackAttempt, SystemClock.elapsedRealtime() - startMs)
                 }
+                if (backupResp.isSuccess || backupResp.code !in TRANSIENT_HTTP_CODES) {
+                    return mapRestOutcome(backupResp, SystemClock.elapsedRealtime() - startMs)
+                }
+                lastOutcome = backupResp
+            } catch (ce: CancellationException) {
+                if (ce !is TimeoutCancellationException) throw ce
+                currentCoroutineContext().ensureActive()
+                lastThrown = ce
+            } catch (t: Throwable) {
+                lastThrown = t
             }
-            Log.e(TAG, "Gemini REST error", t)
-            val msg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "فشل الاتصال بخادم Gemini"
-            VoiceQueryResult(msg, "عام", elapsedMs = SystemClock.elapsedRealtime() - startMs, isError = true)
         }
+
+        val elapsed = SystemClock.elapsedRealtime() - startMs
+        if (lastOutcome != null) {
+            return mapRestOutcome(lastOutcome, elapsed)
+        }
+        val err = lastThrown ?: IllegalStateException("تعذر الاتصال بخادم Gemini")
+        val sanitized = UserErrorSanitizer.fromThrowable(err, AiProvider.GEMINI.displayNameAr, modelName)
+        return VoiceQueryResult(
+            answer = sanitized.userMessage,
+            topic = "تنبيه",
+            elapsedMs = elapsed,
+            isError = true,
+            technicalDetails = sanitized.technicalDetails,
+        )
     }
 
     private fun executeRestCall(
@@ -361,13 +444,30 @@ class GeminiClient(
             .build()
 
         httpClient.newCall(request).execute().use { response ->
-            return RestOutcome(response.isSuccessful, response.code, response.body?.string().orEmpty())
+            return RestOutcome(
+                isSuccess = response.isSuccessful,
+                code = response.code,
+                body = response.body?.string().orEmpty(),
+                modelUsed = modelName,
+            )
         }
     }
 
     private fun mapRestOutcome(outcome: RestOutcome, elapsedMs: Long): VoiceQueryResult {
         if (!outcome.isSuccess) {
-            return VoiceQueryResult("خطأ من Gemini (${outcome.code})", "عام", elapsedMs = elapsedMs, isError = true)
+            val sanitized = UserErrorSanitizer.fromHttpFailure(
+                code = outcome.code,
+                responseBody = outcome.body,
+                providerLabel = AiProvider.GEMINI.displayNameAr,
+                modelName = outcome.modelUsed,
+            )
+            return VoiceQueryResult(
+                answer = sanitized.userMessage,
+                topic = "تنبيه",
+                elapsedMs = elapsedMs,
+                isError = true,
+                technicalDetails = sanitized.technicalDetails,
+            )
         }
         val text = extractTextFromGeminiRest(outcome.body)
         return AiResponseParser.toVoiceQueryResult(text, elapsedMs)
@@ -411,7 +511,14 @@ class GeminiClient(
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
         }
-        return false
+        val genericMsg = e.message.orEmpty().lowercase()
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(genericMsg) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { it in genericMsg }
+    }
+
+    private fun isNonTransientClientError(t: Throwable): Boolean {
+        val msg = t.message.orEmpty().lowercase()
+        return "401" in msg || "403" in msg || "api_key" in msg
     }
 
     private fun shouldRetryRestWithoutSearch(code: Int, responseBody: String): Boolean {
@@ -422,9 +529,11 @@ class GeminiClient(
 
     companion object {
         private const val TAG = "GeminiClient"
-        private const val PRIMARY_TIMEOUT_MS = 32_000L
-        private const val FALLBACK_TIMEOUT_MS = 40_000L
-        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private const val STABLE_FAST_BACKUP_MODEL = "gemini-3.8-flash"
+        private const val PRIMARY_TIMEOUT_MS = 28_000L
+        private const val FALLBACK_TIMEOUT_MS = 32_000L
+        private val TRANSIENT_HTTP_CODES = setOf(429, 502, 503, 504)
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|502|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403|404)\\b")
         private val SEARCH_TOOL_FALLBACK_STATUS_REGEX = Regex("\\b(?:400|403|404|429)\\b")
         private val SEARCH_TOOL_ERROR_PHRASES = listOf(

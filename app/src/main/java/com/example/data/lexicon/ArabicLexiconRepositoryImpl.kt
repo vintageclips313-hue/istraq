@@ -41,7 +41,22 @@ class ArabicLexiconRepositoryImpl(
     private var wordColumns: Set<String> = emptySet()
 
     init {
+        loadBundledSeedFromAssets()
         inspectInstalledDatabase()
+    }
+
+    private fun loadBundledSeedFromAssets() {
+        runCatching {
+            val assetFiles = context.applicationContext.assets.list(LEXICON_ASSETS_DIR).orEmpty()
+            val targetName = assetFiles.firstOrNull { it.endsWith(".json", ignoreCase = true) } ?: return
+            val seedJson = context.applicationContext.assets
+                .open("$LEXICON_ASSETS_DIR/$targetName")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            ArabicRareLexiconIndex.loadSeedFromJson(seedJson)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed loading bundled lexicon seed from assets", err)
+        }
     }
 
     suspend fun importFromUri(uri: Uri, fileName: String): Result<LexiconStatus> = withContext(Dispatchers.IO) {
@@ -88,6 +103,8 @@ class ArabicLexiconRepositoryImpl(
                 isLoaded = true,
                 wordCount = inspection.wordCount,
                 fileName = cleanName,
+                isSeedLoaded = true,
+                bundledEntryCount = ArabicRareLexiconIndex.entryCount,
             )
             _status.value = nextStatus
             Result.success(nextStatus)
@@ -195,13 +212,26 @@ class ArabicLexiconRepositoryImpl(
     }
 
     private fun inspectInstalledDatabase() {
+        val bundledCount = ArabicRareLexiconIndex.entryCount
         if (!lexiconFile.exists() || !hasValidSqliteHeader(lexiconFile)) {
-            _status.value = LexiconStatus()
+            _status.value = LexiconStatus(
+                isLoaded = false,
+                wordCount = 0,
+                fileName = "",
+                isSeedLoaded = true,
+                bundledEntryCount = bundledCount,
+            )
             return
         }
         val info = runCatching { inspectDatabaseFile(lexiconFile) }.getOrNull()
         if (info == null) {
-            _status.value = LexiconStatus()
+            _status.value = LexiconStatus(
+                isLoaded = false,
+                wordCount = 0,
+                fileName = "",
+                isSeedLoaded = true,
+                bundledEntryCount = bundledCount,
+            )
             return
         }
         hasDefinitionsFts = info.hasDefinitionsFts
@@ -214,6 +244,8 @@ class ArabicLexiconRepositoryImpl(
             isLoaded = true,
             wordCount = info.wordCount,
             fileName = savedName,
+            isSeedLoaded = true,
+            bundledEntryCount = bundledCount,
         )
     }
 
@@ -507,6 +539,7 @@ class ArabicLexiconRepositoryImpl(
 
     companion object {
         private const val TAG = "ArabicLexiconRepo"
+        private const val LEXICON_ASSETS_DIR = "lexicon"
         private const val PREFS_NAME = "istraq_lexicon_prefs"
         private const val KEY_LEXICON_FILE_NAME = "lexicon_file_name"
         private const val KEY_LEXICON_WORD_COUNT = "lexicon_word_count"
