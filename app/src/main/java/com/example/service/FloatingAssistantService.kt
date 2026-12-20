@@ -59,6 +59,9 @@ class FloatingAssistantService : Service() {
 
     private var vadMonitorJob: Job? = null
     private var usingLiveSpeechRecognizer: Boolean = false
+    private var isDiscussionVoiceActive: Boolean = false
+    private var isDiscussionUsingStt: Boolean = false
+    private val extraDiscussionImages = mutableListOf<ByteArray>()
     private var pendingCorrectionContext: PendingCorrectionContext? = null
 
     private data class LastDisplayedQuestion(
@@ -108,6 +111,8 @@ class FloatingAssistantService : Service() {
             onToggleHamzaClick = { safeUiAction("hamza_click") { handleToggleHamzaClick() } },
             onScreenshotClick = { safeUiAction("screenshot_click") { handleScreenshotClick() } },
             onDiscussSubmit = { note -> safeUiAction("discuss_submit") { handleDiscussSubmit(note) } },
+            onDiscussVoiceClick = { safeUiAction("discuss_voice") { handleDiscussVoiceClick() } },
+            onDiscussAttachImageClick = { safeUiAction("discuss_attach_img") { handleDiscussAttachScreenshotClick() } },
             onDismissRequested = {
                 setRunningState(false)
                 stopSelf()
@@ -191,6 +196,10 @@ class FloatingAssistantService : Service() {
     }
 
     private fun handlePillClick() {
+        if (isDiscussionVoiceActive) {
+            stopDiscussionVoiceAndSubmit()
+            return
+        }
         when (AppContainer.overlayStateHolder.overlayState.value) {
             is AssistantOverlayState.Processing -> {
                 Toast.makeText(this, getString(R.string.status_sending), Toast.LENGTH_SHORT).show()
@@ -367,10 +376,17 @@ class FloatingAssistantService : Service() {
         vadMonitorJob?.cancel()
         vadMonitorJob = null
         pendingCorrectionContext = null
-        if (usingLiveSpeechRecognizer) {
+        if (usingLiveSpeechRecognizer || isDiscussionUsingStt) {
             offlineSttEngine.cancel()
             usingLiveSpeechRecognizer = false
+            isDiscussionUsingStt = false
         }
+        if (isDiscussionVoiceActive) {
+            isDiscussionVoiceActive = false
+            overlayController.setDiscussVoiceRecording(false)
+        }
+        extraDiscussionImages.clear()
+        overlayController.setDiscussExtraImageCount(0)
         audioRecorder.cancelAndDelete()
         lastDisplayedQuestion = null
         overlayController.hideResult()
@@ -701,10 +717,240 @@ class FloatingAssistantService : Service() {
         }
     }
 
-    private fun handleDiscussSubmit(note: String) {
+    private fun handleDiscussVoiceClick() {
+        val current = lastDisplayedQuestion ?: return
+        if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
+
+        if (isDiscussionVoiceActive) {
+            stopDiscussionVoiceAndSubmit()
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, "صلاحية الميكروفون غير متوفرة", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        vadMonitorJob?.cancel()
+        pendingCorrectionContext = null
+
+        val snapshot = AppContainer.preferencesRepository.currentSnapshot()
+        val needsStt = snapshot.voiceInputMode == VoiceInputMode.STT_FIRST || !snapshot.selectedProvider.supportsDirectAudio
+        val hasWhisper = snapshot.whisperCredentials() != null
+
+        if (needsStt && !hasWhisper && offlineSttEngine.isOfflineOrFallbackAvailable()) {
+            val started = offlineSttEngine.startListening(
+                vocabularyHint = "${current.topic}، ${current.heard}",
+                preferVosk = true,
+                onFinalResult = { spokenText ->
+                    isDiscussionVoiceActive = false
+                    isDiscussionUsingStt = false
+                    usingLiveSpeechRecognizer = false
+                    overlayController.setDiscussVoiceRecording(false)
+                    overlayController.setPillState(PillState.IDLE)
+                    safeUiAction("discuss_stt_final") {
+                        handleDiscussSubmit(note = spokenText, audioBytes = null)
+                    }
+                },
+                onError = { errMsg ->
+                    isDiscussionVoiceActive = false
+                    isDiscussionUsingStt = false
+                    usingLiveSpeechRecognizer = false
+                    overlayController.setDiscussVoiceRecording(false)
+                    overlayController.setPillState(PillState.IDLE)
+                    Toast.makeText(
+                        this,
+                        UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على صوت المناقشة"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+            )
+            if (started) {
+                isDiscussionVoiceActive = true
+                isDiscussionUsingStt = true
+                usingLiveSpeechRecognizer = true
+                overlayController.setDiscussVoiceRecording(true)
+                overlayController.setPillState(PillState.RECORDING)
+                return
+            }
+        }
+
+        isDiscussionUsingStt = false
+        usingLiveSpeechRecognizer = false
+        val started = audioRecorder.startRecording()
+        if (started) {
+            isDiscussionVoiceActive = true
+            overlayController.setDiscussVoiceRecording(true)
+            overlayController.setPillState(PillState.RECORDING)
+        } else {
+            Toast.makeText(this, getString(R.string.mic_start_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun stopDiscussionVoiceAndSubmit() {
+        if (isDiscussionUsingStt) {
+            offlineSttEngine.stopListening()
+            return
+        }
+        isDiscussionVoiceActive = false
+        overlayController.setDiscussVoiceRecording(false)
+        overlayController.setPillState(PillState.IDLE)
+        val audioFile = audioRecorder.stopAndGetFile()
+        if (audioFile == null) {
+            Toast.makeText(this, getString(R.string.audio_empty_error), Toast.LENGTH_SHORT).show()
+            return
+        }
+        serviceScope.launch {
+            try {
+                val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
+                if (audioBytes.isEmpty()) {
+                    Toast.makeText(this@FloatingAssistantService, getString(R.string.audio_empty_error), Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                handleDiscussSubmit(note = "", audioBytes = audioBytes)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppContainer.crashLogManager.recordNonFatal("stopDiscussionVoiceAndSubmit", t)
+                Toast.makeText(this@FloatingAssistantService, "تعذر قراءة التسجيل الصوتي", Toast.LENGTH_SHORT).show()
+            } finally {
+                audioRecorder.deleteFile(audioFile)
+            }
+        }
+    }
+
+    private fun handleDiscussAttachScreenshotClick() {
+        if (lastDisplayedQuestion == null) return
+        if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
+        if (extraDiscussionImages.size >= MAX_EXTRA_DISCUSSION_IMAGES) {
+            Toast.makeText(this, "الحد الأقصى 3 صور إضافية", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val captureMode = AppContainer.preferencesRepository.currentSnapshot().screenCaptureMode
+        when (captureMode) {
+            ScreenCaptureMode.ACCESSIBILITY_ONLY -> {
+                if (!IstraqAccessibilityService.isConnected) {
+                    overlayController.showAccessibilityActivationAlert {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                    }
+                    return
+                }
+                captureExtraDiscussScreenshotViaAccessibility()
+            }
+
+            ScreenCaptureMode.ACCESSIBILITY_FIRST -> {
+                if (IstraqAccessibilityService.isConnected) {
+                    captureExtraDiscussScreenshotViaAccessibility()
+                } else {
+                    captureExtraDiscussScreenshotViaMediaProjection()
+                }
+            }
+
+            ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME -> {
+                captureExtraDiscussScreenshotViaMediaProjection()
+            }
+        }
+    }
+
+    private fun captureExtraDiscussScreenshotViaAccessibility() {
+        serviceScope.launch {
+            try {
+                overlayController.setOverlayVisibleForScreenshot(false)
+                delay(170L)
+                val jpegBytes = IstraqAccessibilityService.captureSingleFrameJpeg()
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                onExtraDiscussionImageCaptured(jpegBytes)
+            } catch (ce: CancellationException) {
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                throw ce
+            } catch (t: Throwable) {
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                AppContainer.crashLogManager.recordNonFatal("captureExtraDiscussAccessibility", t)
+                Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun captureExtraDiscussScreenshotViaMediaProjection() {
+        serviceScope.launch {
+            try {
+                overlayController.setOverlayVisibleForScreenshot(false)
+                val permIntent = Intent(this@FloatingAssistantService, ScreenCapturePermissionActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                }
+                startActivity(permIntent)
+
+                val grant = withTimeoutOrNull(30_000L) {
+                    AppContainer.overlayStateHolder.mediaProjectionGrants.first()
+                }
+                if (grant == null || grant.resultCode != Activity.RESULT_OK || grant.data == null) {
+                    overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                    Toast.makeText(
+                        this@FloatingAssistantService,
+                        "تم إلغاء مشاركة الشاشة أو انتهت المهلة",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                delay(180L)
+                startForegroundCompat(includeMediaProjection = true)
+                val jpegBytes = try {
+                    screenCaptureHelper.captureSingleFrameJpeg(
+                        resultCode = grant.resultCode,
+                        data = grant.data,
+                    )
+                } finally {
+                    startForegroundCompat(includeMediaProjection = false)
+                }
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                onExtraDiscussionImageCaptured(jpegBytes)
+            } catch (ce: CancellationException) {
+                startForegroundCompat(includeMediaProjection = false)
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                throw ce
+            } catch (t: Throwable) {
+                startForegroundCompat(includeMediaProjection = false)
+                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                AppContainer.crashLogManager.recordNonFatal("captureExtraDiscussMediaProjection", t)
+                Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun onExtraDiscussionImageCaptured(jpegBytes: ByteArray?) {
+        if (jpegBytes == null || jpegBytes.isEmpty()) {
+            Toast.makeText(this, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (extraDiscussionImages.size >= MAX_EXTRA_DISCUSSION_IMAGES) return
+        extraDiscussionImages.add(jpegBytes)
+        overlayController.setDiscussExtraImageCount(extraDiscussionImages.size)
+        Toast.makeText(
+            this,
+            "تم إرفاق صورة إضافية (${extraDiscussionImages.size})",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun handleDiscussSubmit(
+        note: String,
+        audioBytes: ByteArray? = null,
+    ) {
         val current = lastDisplayedQuestion ?: return
         val cleanNote = note.trim()
-        if (cleanNote.isEmpty()) return
+        val attachedExtras = extraDiscussionImages.toList()
+        if (cleanNote.isEmpty() && audioBytes == null && attachedExtras.isEmpty()) return
         if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
 
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
@@ -716,8 +962,12 @@ class FloatingAssistantService : Service() {
                     previousAnswer = current.answer,
                     discussionNote = cleanNote,
                     imageBytes = current.imageBytes,
+                    extraImages = attachedExtras,
+                    discussionAudioBytes = audioBytes,
                     onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
                 )
+                extraDiscussionImages.clear()
+                overlayController.setDiscussExtraImageCount(0)
                 presentResult(
                     answer = result.answer,
                     topic = result.topic,
@@ -756,6 +1006,13 @@ class FloatingAssistantService : Service() {
     ) {
         if (!isError && answer.isNotBlank()) {
             copyToClipboard(answer)
+        }
+        extraDiscussionImages.clear()
+        overlayController.setDiscussExtraImageCount(0)
+        if (isDiscussionVoiceActive) {
+            isDiscussionVoiceActive = false
+            isDiscussionUsingStt = false
+            overlayController.setDiscussVoiceRecording(false)
         }
         lastDisplayedQuestion = LastDisplayedQuestion(
             heard = heard,
@@ -943,5 +1200,6 @@ class FloatingAssistantService : Service() {
         private const val VAD_SPEECH_THRESHOLD = 1300
         private const val VAD_SILENCE_THRESHOLD = 850
         private const val VAD_SILENCE_DURATION_MS = 1500L
+        private const val MAX_EXTRA_DISCUSSION_IMAGES = 3
     }
 }

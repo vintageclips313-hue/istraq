@@ -35,18 +35,36 @@ class AnthropicClient(
         }
 
         val contentArr = JSONArray()
-        if (payload is QueryPayload.Image) {
-            contentArr.put(
-                JSONObject()
-                    .put("type", "image")
-                    .put(
-                        "source",
+        when (payload) {
+            is QueryPayload.Image -> {
+                contentArr.put(
+                    JSONObject()
+                        .put("type", "image")
+                        .put(
+                            "source",
+                            JSONObject()
+                                .put("type", "base64")
+                                .put("media_type", AiResponseParser.MIME_IMAGE_JPEG)
+                                .put("data", Base64.encodeToString(payload.bytes, Base64.NO_WRAP))
+                        )
+                )
+            }
+            is QueryPayload.MultiModal -> {
+                payload.images.filter { it.isNotEmpty() }.forEach { img ->
+                    contentArr.put(
                         JSONObject()
-                            .put("type", "base64")
-                            .put("media_type", AiResponseParser.MIME_IMAGE_JPEG)
-                            .put("data", Base64.encodeToString(payload.bytes, Base64.NO_WRAP))
+                            .put("type", "image")
+                            .put(
+                                "source",
+                                JSONObject()
+                                    .put("type", "base64")
+                                    .put("media_type", AiResponseParser.MIME_IMAGE_JPEG)
+                                    .put("data", Base64.encodeToString(img, Base64.NO_WRAP))
+                            )
                     )
-            )
+                }
+            }
+            is QueryPayload.Text, is QueryPayload.Audio -> Unit
         }
         contentArr.put(JSONObject().put("type", "text").put("text", promptText))
 
@@ -79,18 +97,20 @@ class AnthropicClient(
                     val raw = respBody?.string().orEmpty()
                     Log.e(TAG, "Anthropic HTTP ${resp.code}: $raw")
                     onAttemptLog?.invoke("Anthropic: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
+                    val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                        SystemClock.elapsedRealtime() - effectiveStartMs
+                    )
                     val sanitized = com.example.domain.model.UserErrorSanitizer.fromHttpFailure(
                         code = resp.code,
                         responseBody = raw,
                         providerLabel = AiProvider.ANTHROPIC.displayNameAr,
                         modelName = modelName,
+                        elapsedMs = elapsed,
                     )
                     return VoiceQueryResult(
                         answer = sanitized.userMessage,
                         topic = "تنبيه",
-                        elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
-                            SystemClock.elapsedRealtime() - effectiveStartMs
-                        ),
+                        elapsedMs = elapsed,
                         isError = true,
                         technicalDetails = sanitized.technicalDetails,
                         modelUsed = modelName,
@@ -128,7 +148,14 @@ class AnthropicClient(
                 val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                     SystemClock.elapsedRealtime() - effectiveStartMs
                 )
-                AiResponseParser.toVoiceQueryResult(text, elapsed, modelUsed = modelName)
+                val parsed = AiResponseParser.toVoiceQueryResult(text, elapsed, modelUsed = modelName)
+                if (parsed.isError && parsed.technicalDetails.isBlank()) {
+                    parsed.copy(
+                        technicalDetails = "المزود: ${AiProvider.ANTHROPIC.displayNameAr}\nالنموذج: $modelName\nرمز HTTP: ${resp.code}\nالزمن: ${elapsed} ms\nالسبب: رد فارغ أو تعذر تحليل JSON"
+                    )
+                } else {
+                    parsed
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -136,18 +163,20 @@ class AnthropicClient(
             val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
             onAttemptLog?.invoke("Anthropic: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
             Log.e(TAG, "Anthropic error", t)
+            val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                SystemClock.elapsedRealtime() - effectiveStartMs
+            )
             val sanitized = com.example.domain.model.UserErrorSanitizer.fromThrowable(
                 t = t,
                 providerLabel = AiProvider.ANTHROPIC.displayNameAr,
                 modelName = modelName,
                 fallbackMessage = "تعذر الاتصال بـ Anthropic",
+                elapsedMs = elapsed,
             )
             VoiceQueryResult(
                 answer = sanitized.userMessage,
                 topic = "تنبيه",
-                elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
-                    SystemClock.elapsedRealtime() - effectiveStartMs
-                ),
+                elapsedMs = elapsed,
                 isError = true,
                 technicalDetails = sanitized.technicalDetails,
                 modelUsed = modelName,

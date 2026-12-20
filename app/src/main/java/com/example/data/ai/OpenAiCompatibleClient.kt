@@ -53,6 +53,24 @@ class OpenAiCompatibleClient(
                             .put("image_url", JSONObject().put("url", dataUrl))
                     )
             }
+            is QueryPayload.MultiModal -> {
+                val validImages = payload.images.filter { it.isNotEmpty() }
+                if (validImages.isEmpty()) {
+                    promptText
+                } else {
+                    JSONArray().apply {
+                        put(JSONObject().put("type", "text").put("text", promptText))
+                        validImages.forEach { img ->
+                            val dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(img, Base64.NO_WRAP)}"
+                            put(
+                                JSONObject()
+                                    .put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", dataUrl))
+                            )
+                        }
+                    }
+                }
+            }
             is QueryPayload.Text, is QueryPayload.Audio -> promptText
         }
 
@@ -96,18 +114,20 @@ class OpenAiCompatibleClient(
                     val raw = respBody?.string().orEmpty()
                     Log.e(TAG, "${provider.displayNameAr} HTTP ${resp.code}: $raw")
                     onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
+                    val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                        SystemClock.elapsedRealtime() - effectiveStartMs
+                    )
                     val sanitized = UserErrorSanitizer.fromHttpFailure(
                         code = resp.code,
                         responseBody = raw,
                         providerLabel = provider.displayNameAr,
                         modelName = modelName,
+                        elapsedMs = elapsed,
                     )
                     return VoiceQueryResult(
                         answer = sanitized.userMessage,
                         topic = "تنبيه",
-                        elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
-                            SystemClock.elapsedRealtime() - effectiveStartMs
-                        ),
+                        elapsedMs = elapsed,
                         isError = true,
                         technicalDetails = sanitized.technicalDetails,
                         modelUsed = modelName,
@@ -146,7 +166,14 @@ class OpenAiCompatibleClient(
                 val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                     SystemClock.elapsedRealtime() - effectiveStartMs
                 )
-                AiResponseParser.toVoiceQueryResult(contentText, elapsed, modelUsed = modelName)
+                val parsed = AiResponseParser.toVoiceQueryResult(contentText, elapsed, modelUsed = modelName)
+                if (parsed.isError && parsed.technicalDetails.isBlank()) {
+                    parsed.copy(
+                        technicalDetails = "المزود: ${provider.displayNameAr}\nالنموذج: $modelName\nرمز HTTP: ${resp.code}\nالزمن: ${elapsed} ms\nالسبب: رد فارغ أو تعذر تحليل JSON"
+                    )
+                } else {
+                    parsed
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -154,18 +181,20 @@ class OpenAiCompatibleClient(
             val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
             onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
             Log.e(TAG, "${provider.displayNameAr} error", t)
+            val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
+                SystemClock.elapsedRealtime() - effectiveStartMs
+            )
             val sanitized = UserErrorSanitizer.fromThrowable(
                 t = t,
                 providerLabel = provider.displayNameAr,
                 modelName = modelName,
                 fallbackMessage = "تعذر الاتصال بـ ${provider.displayNameAr}",
+                elapsedMs = elapsed,
             )
             VoiceQueryResult(
                 answer = sanitized.userMessage,
                 topic = "تنبيه",
-                elapsedMs = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
-                    SystemClock.elapsedRealtime() - effectiveStartMs
-                ),
+                elapsedMs = elapsed,
                 isError = true,
                 technicalDetails = sanitized.technicalDetails,
                 modelUsed = modelName,

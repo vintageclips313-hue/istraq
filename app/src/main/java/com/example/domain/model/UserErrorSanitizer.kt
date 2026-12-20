@@ -16,11 +16,13 @@ object UserErrorSanitizer {
         providerLabel: String = "",
         modelName: String = "",
         fallbackMessage: String = "تعذر إتمام الطلب، أعد المحاولة",
+        elapsedMs: Long = -1L,
     ): SanitizedError {
         val rawChain = collectThrowableChain(t)
         val details = buildString {
             if (providerLabel.isNotBlank()) append("المزود: $providerLabel\n")
             if (modelName.isNotBlank()) append("النموذج: $modelName\n")
+            if (elapsedMs >= 0L) append("الزمن: ${ElapsedTimeFormatter.formatSeconds(elapsedMs, suffix = "s")} (${elapsedMs} ms)\n")
             append("النوع: ${t::class.java.simpleName}\n")
             append("التفاصيل: $rawChain")
         }.trim()
@@ -35,22 +37,26 @@ object UserErrorSanitizer {
         responseBody: String,
         providerLabel: String = "",
         modelName: String = "",
+        elapsedMs: Long = -1L,
     ): SanitizedError {
         val trimmedBody = responseBody.trim().take(600)
         val details = buildString {
             if (providerLabel.isNotBlank()) append("المزود: $providerLabel\n")
             if (modelName.isNotBlank()) append("النموذج: $modelName\n")
             append("رمز HTTP: $code\n")
+            if (elapsedMs >= 0L) append("الزمن: ${ElapsedTimeFormatter.formatSeconds(elapsedMs, suffix = "s")} (${elapsedMs} ms)\n")
             if (trimmedBody.isNotEmpty()) append("الرد: $trimmedBody")
         }.trim()
 
         val userMessage = when (code) {
-            401, 403 -> "تحقق من مفتاح الذكاء الاصطناعي"
-            429, 503, 504 -> "الخدمة مشغولة الآن، أعد المحاولة"
-            408 -> "انتهت مهلة الاتصال، أعد المحاولة"
-            400, 404, 422 -> "تعذر قبول الطلب من الخادم، تحقق من اسم النموذج"
-            in 500..599 -> "الخدمة مشغولة الآن، أعد المحاولة"
-            else -> classifyRawMessage(trimmedBody, "تعذر إتمام الطلب، أعد المحاولة")
+            401, 403 -> "تحقق من مفتاح الذكاء الاصطناعي (HTTP $code)"
+            429 -> "تم بلوغ حد الطلبات مؤقتاً (HTTP 429)، أعد المحاولة"
+            503 -> "الخدمة تحت ضغط مؤقت (HTTP 503)، أعد المحاولة"
+            502, 504 -> "تعذر رد الخادم/البوابة (HTTP $code)، أعد المحاولة"
+            408 -> "انتهت مهلة الاتصال (HTTP 408)، أعد المحاولة"
+            400, 404, 422 -> "تعذر قبول الطلب (HTTP $code)، تحقق من اسم النموذج"
+            in 500..599 -> "خطأ في خادم المزوّد (HTTP $code)، أعد المحاولة"
+            else -> classifyRawMessage(trimmedBody, "تعذر إتمام الطلب (HTTP $code)")
         }
         return SanitizedError(userMessage = userMessage, technicalDetails = details)
     }
@@ -60,8 +66,12 @@ object UserErrorSanitizer {
         return when {
             NO_INTERNET_HINTS.any { it in lower } -> "فُقد الاتصال بالإنترنت"
             TIMEOUT_HINTS.any { it in lower } -> "انتهت مهلة الاتصال، أعد المحاولة"
-            AUTH_HINTS.any { it in lower } -> "تحقق من مفتاح الذكاء الاصطناعي"
-            BUSY_HINTS.any { it in lower } -> "الخدمة مشغولة الآن، أعد المحاولة"
+            AUTH_STATUS_REGEX.containsMatchIn(lower) || AUTH_HINTS.any { it in lower } -> "تحقق من مفتاح الذكاء الاصطناعي"
+            RATE_LIMIT_STATUS_REGEX.containsMatchIn(lower) || RATE_LIMIT_HINTS.any { it in lower } ->
+                "تم بلوغ حد الطلبات مؤقتاً، أعد المحاولة"
+            GATEWAY_STATUS_REGEX.containsMatchIn(lower) -> "تعذر رد الخادم/البوابة، أعد المحاولة"
+            BUSY_STATUS_REGEX.containsMatchIn(lower) || BUSY_HINTS.any { it in lower } ->
+                "الخدمة مشغولة الآن، أعد المحاولة"
             isCleanArabicUserMessage(rawMessage) -> rawMessage.trim()
             else -> fallback
         }
@@ -86,11 +96,15 @@ object UserErrorSanitizer {
         if (clean.isEmpty() || clean.length > 110) return false
         val hasArabic = clean.any { it in '\u0600'..'\u06FF' }
         val looksTechnical = "exception" in clean.lowercase() ||
-            "http " in clean.lowercase() ||
             "java." in clean.lowercase() ||
             "okhttp" in clean.lowercase()
         return hasArabic && !looksTechnical
     }
+
+    private val AUTH_STATUS_REGEX = Regex("(?:^|[^\\p{L}\\p{N}])(?:http|status|code|error|رمز|خطأ)[:\\s=/]*(?:401|403)(?![0-9])")
+    private val RATE_LIMIT_STATUS_REGEX = Regex("(?:^|[^\\p{L}\\p{N}])(?:http|status|code|error|رمز|خطأ)[:\\s=/]*429(?![0-9])")
+    private val GATEWAY_STATUS_REGEX = Regex("(?:^|[^\\p{L}\\p{N}])(?:http|status|code|error|رمز|خطأ)[:\\s=/]*(?:502|504)(?![0-9])")
+    private val BUSY_STATUS_REGEX = Regex("(?:^|[^\\p{L}\\p{N}])(?:http|status|code|error|رمز|خطأ)[:\\s=/]*(?:500|503)(?![0-9])")
 
     private val NO_INTERNET_HINTS = listOf(
         "unknownhostexception",
@@ -129,27 +143,25 @@ object UserErrorSanitizer {
         "forbidden",
         "app check",
         "appcheck",
-        "401",
-        "403",
         "مفتاح",
     )
 
-    private val BUSY_HINTS = listOf(
-        "429",
-        "503",
-        "504",
-        "502",
-        "500",
+    private val RATE_LIMIT_HINTS = listOf(
         "rate limit",
         "ratelimit",
         "too many requests",
         "quota",
         "resource exhausted",
         "resource_exhausted",
+        "حد الطلبات",
+    )
+
+    private val BUSY_HINTS = listOf(
         "unavailable",
         "overloaded",
         "high demand",
         "service unavailable",
         "مشغولة",
+        "ضغط مؤقت",
     )
 }

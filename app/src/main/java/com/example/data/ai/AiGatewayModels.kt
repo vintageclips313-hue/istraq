@@ -10,6 +10,10 @@ import org.json.JSONObject
 sealed interface QueryPayload {
     data class Audio(val bytes: ByteArray) : QueryPayload
     data class Image(val bytes: ByteArray) : QueryPayload
+    data class MultiModal(
+        val images: List<ByteArray> = emptyList(),
+        val audioBytes: ByteArray? = null,
+    ) : QueryPayload
     data class Text(val spokenText: String) : QueryPayload
 }
 

@@ -56,6 +56,8 @@ class OverlayController(
     private val onToggleHamzaClick: () -> Unit,
     private val onScreenshotClick: () -> Unit,
     private val onDiscussSubmit: (String) -> Unit = {},
+    private val onDiscussVoiceClick: () -> Unit = {},
+    private val onDiscussAttachImageClick: () -> Unit = {},
     private val onDismissRequested: () -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -104,8 +106,15 @@ class OverlayController(
     private var accessibilityCtaButton: TextView? = null
     private var feedbackRow: LinearLayout? = null
     private var discussInputRow: LinearLayout? = null
+    private var discussTextRow: LinearLayout? = null
+    private var discussVoiceBtn: TextView? = null
+    private var discussAttachImgBtn: TextView? = null
+    private var discussTextToggleBtn: TextView? = null
     private var discussEditText: EditText? = null
     private var isDiscussOpen: Boolean = false
+    private var isDiscussTextOpen: Boolean = false
+    private var isDiscussVoiceRecording: Boolean = false
+    private var discussExtraImageCount: Int = 0
     private var actionsRow: LinearLayout? = null
     private var copyActionButton: TextView? = null
     private var ignoreActionButton: TextView? = null
@@ -557,11 +566,19 @@ class OverlayController(
         mainHandler.postDelayed(dimRunnable, 1200L)
     }
 
-    fun setOverlayVisibleForScreenshot(visible: Boolean) = runOnMain {
+    fun setOverlayVisibleForScreenshot(
+        visible: Boolean,
+        restoreResultCard: Boolean = false,
+    ) = runOnMain {
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
         pillView?.visibility = visibility
         if (!visible) {
             resultCardView?.visibility = View.GONE
+        } else if (restoreResultCard) {
+            resultCardView?.visibility = View.VISIBLE
+            if (isDiscussOpen) {
+                discussInputRow?.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -950,21 +967,91 @@ class OverlayController(
         resultCardView?.visibility = View.GONE
     }
 
+    fun setDiscussVoiceRecording(recording: Boolean) = runOnMain {
+        isDiscussVoiceRecording = recording
+        val btn = discussVoiceBtn ?: return@runOnMain
+        if (recording) {
+            btn.text = "إيقاف"
+            btn.setTextColor(0xFFF6F2E9.toInt())
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFDC2626.toInt())
+            }
+            btn.contentDescription = "إيقاف تسجيل المناقشة الصوتية وإرسالها"
+        } else {
+            btn.text = "تكلّم"
+            btn.setTextColor(0xFF09090B.toInt())
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFD4AF37.toInt())
+            }
+            btn.contentDescription = "بدء المناقشة الصوتية"
+        }
+    }
+
+    fun setDiscussExtraImageCount(count: Int) = runOnMain {
+        discussExtraImageCount = count.coerceAtLeast(0)
+        val btn = discussAttachImgBtn ?: return@runOnMain
+        if (discussExtraImageCount > 0) {
+            btn.text = "صورة ($discussExtraImageCount)"
+            btn.setTextColor(0xFFD4AF37.toInt())
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF231F14.toInt())
+                setStroke(dp(1), 0xFFD4AF37.toInt())
+            }
+        } else {
+            btn.text = "صورة +"
+            btn.setTextColor(0xFFE4E0D8.toInt())
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0xFF3A3424.toInt())
+            }
+        }
+        btn.contentDescription = if (discussExtraImageCount > 0) {
+            "إرفاق لقطة شاشة إضافية للمناقشة، المرفق حالياً $discussExtraImageCount"
+        } else {
+            "إرفاق لقطة شاشة إضافية للمناقشة"
+        }
+    }
+
     private fun openDiscussBar() {
         val row = discussInputRow ?: return
-        val edit = discussEditText ?: return
         isDiscussOpen = true
+        isDiscussTextOpen = false
+        discussTextRow?.visibility = View.GONE
+        setDiscussVoiceRecording(isDiscussVoiceRecording)
+        setDiscussExtraImageCount(discussExtraImageCount)
         row.visibility = View.VISIBLE
-        setResultCardFocusable(true)
-        edit.requestFocus()
-        mainHandler.postDelayed({
-            if (isDiscussOpen && edit.isAttachedToWindow) {
-                runCatching {
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                    imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+        setResultCardFocusable(false)
+    }
+
+    private fun toggleDiscussTextRow() {
+        val textRow = discussTextRow ?: return
+        val edit = discussEditText ?: return
+        isDiscussTextOpen = !isDiscussTextOpen
+        if (isDiscussTextOpen) {
+            textRow.visibility = View.VISIBLE
+            setResultCardFocusable(true)
+            edit.requestFocus()
+            mainHandler.postDelayed({
+                if (isDiscussOpen && isDiscussTextOpen && edit.isAttachedToWindow) {
+                    runCatching {
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
+            }, 80L)
+        } else {
+            runCatching {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(edit.windowToken, 0)
             }
-        }, 80L)
+            edit.clearFocus()
+            textRow.visibility = View.GONE
+            setResultCardFocusable(false)
+        }
     }
 
     private fun closeDiscussBar() {
@@ -977,7 +1064,9 @@ class OverlayController(
             edit.text?.clear()
             edit.clearFocus()
         }
+        discussTextRow?.visibility = View.GONE
         discussInputRow?.visibility = View.GONE
+        isDiscussTextOpen = false
         if (isDiscussOpen) {
             isDiscussOpen = false
             setResultCardFocusable(false)
@@ -986,7 +1075,7 @@ class OverlayController(
 
     private fun submitDiscussFromBar() {
         val note = discussEditText?.text?.toString()?.trim().orEmpty()
-        if (note.isEmpty()) return
+        if (note.isEmpty() && discussExtraImageCount == 0) return
         closeDiscussBar()
         runCatching { onDiscussSubmit(note) }
             .onFailure { Log.e(TAG, "onDiscussSubmit failed", it) }
@@ -1291,6 +1380,137 @@ class OverlayController(
         card.addView(fbRow)
 
         val discRow = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        val discVoiceBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val discVoiceButton = TextView(context).apply {
+            text = "تكلّم"
+            textSize = 13.5f
+            typeface = camelBold
+            setTextColor(0xFF09090B.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            contentDescription = "بدء المناقشة الصوتية"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFD4AF37.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1.2f
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                runCatching { onDiscussVoiceClick() }
+                    .onFailure { Log.e(TAG, "onDiscussVoiceClick failed", it) }
+            }
+        }
+        discussVoiceBtn = discVoiceButton
+
+        val discAttachButton = TextView(context).apply {
+            text = "صورة +"
+            textSize = 13f
+            typeface = camelBold
+            setTextColor(0xFFE4E0D8.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            contentDescription = "إرفاق لقطة شاشة إضافية للمناقشة"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0xFF3A3424.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1.0f
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                runCatching { onDiscussAttachImageClick() }
+                    .onFailure { Log.e(TAG, "onDiscussAttachImageClick failed", it) }
+            }
+        }
+        discussAttachImgBtn = discAttachButton
+
+        val discTextToggleButton = TextView(context).apply {
+            text = "كتابة"
+            textSize = 13f
+            typeface = camelBold
+            setTextColor(0xFFD4AF37.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            contentDescription = "إظهار أو إخفاء حقل الكتابة للمناقشة"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0x99D4AF37.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                0.85f
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { toggleDiscussTextRow() }
+        }
+        discussTextToggleBtn = discTextToggleButton
+
+        val discCloseBtn = TextView(context).apply {
+            text = "✕"
+            textSize = 15f
+            typeface = camelBold
+            setTextColor(0xFF9E998E.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "إغلاق المناقشة"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0xFF24242A.toInt())
+            }
+            setOnClickListener { closeDiscussBar() }
+        }
+
+        discVoiceBar.addView(discVoiceButton)
+        discVoiceBar.addView(discAttachButton)
+        discVoiceBar.addView(discTextToggleButton)
+        discVoiceBar.addView(discCloseBtn)
+        discRow.addView(discVoiceBar)
+
+        val discTextRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -1299,7 +1519,7 @@ class OverlayController(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(8)
+                topMargin = dp(6)
             }
         }
 
@@ -1353,32 +1573,15 @@ class OverlayController(
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(6)
-            }
+            )
             setOnClickListener { submitDiscussFromBar() }
         }
 
-        val discCloseBtn = TextView(context).apply {
-            text = "✕"
-            textSize = 15f
-            typeface = camelBold
-            setTextColor(0xFF9E998E.toInt())
-            gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
-            contentDescription = "إغلاق المناقشة"
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
-                setStroke(dp(1), 0xFF24242A.toInt())
-            }
-            setOnClickListener { closeDiscussBar() }
-        }
+        discTextRow.addView(discInput)
+        discTextRow.addView(discSendBtn)
+        discussTextRow = discTextRow
+        discRow.addView(discTextRow)
 
-        discRow.addView(discInput)
-        discRow.addView(discSendBtn)
-        discRow.addView(discCloseBtn)
         discussInputRow = discRow
         card.addView(discRow)
 
@@ -1503,6 +1706,10 @@ class OverlayController(
         resultCardView = null
         resultCardParams = null
         discussInputRow = null
+        discussTextRow = null
+        discussVoiceBtn = null
+        discussAttachImgBtn = null
+        discussTextToggleBtn = null
         discussEditText = null
         dismissTargetView = null
         dismissTargetBg = null

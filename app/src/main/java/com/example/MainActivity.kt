@@ -68,6 +68,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val extraDiscussionImagePickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.addExtraDiscussionImage(uri)
+                    }
+                }
+
+                var pendingMicGrantedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
                 val tessTrainedDataPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
                 ) { uri ->
@@ -197,7 +207,11 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestPermission()
                 ) { granted ->
                     viewModel.refreshPermissions()
-                    if (granted && pendingAutoStart) {
+                    val pendingAction = pendingMicGrantedAction
+                    pendingMicGrantedAction = null
+                    if (granted && pendingAction != null) {
+                        pendingAction()
+                    } else if (granted && pendingAutoStart) {
                         val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(
                                 this@MainActivity,
@@ -218,6 +232,20 @@ class MainActivity : ComponentActivity() {
                             "صلاحية الميكروفون مطلوبة لالتقاط السؤال الصوتي",
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                }
+
+                fun runWithMicPermission(action: () -> Unit) {
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMic) {
+                        action()
+                    } else {
+                        pendingAutoStart = false
+                        pendingMicGrantedAction = action
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
 
@@ -273,7 +301,21 @@ class MainActivity : ComponentActivity() {
                         },
                         onSubmitPendingImage = { note -> viewModel.submitPendingImage(note) },
                         onCancelPendingImage = { viewModel.cancelPendingImage() },
+                        onTogglePendingVoice = { onTranscribed ->
+                            runWithMicPermission {
+                                viewModel.togglePendingImageVoiceRecording(onTranscribed)
+                            }
+                        },
                         onDiscussImageResult = { note -> viewModel.discussImageResult(note) },
+                        onToggleDiscussionVoice = {
+                            runWithMicPermission { viewModel.toggleDiscussionVoiceRecording() }
+                        },
+                        onAttachExtraDiscussionImage = {
+                            extraDiscussionImagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onRemoveExtraDiscussionImage = { index -> viewModel.removeExtraDiscussionImage(index) },
                         onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
                         onRequestMicPermission = {
                             pendingAutoStart = false

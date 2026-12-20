@@ -166,7 +166,7 @@ enum class VoiceInputMode(
     companion object {
         fun fromPref(value: String?): VoiceInputMode {
             val clean = value?.trim().orEmpty()
-            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: DIRECT_AUDIO
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: STT_FIRST
         }
     }
 }
@@ -294,7 +294,7 @@ data class PreferencesSnapshot(
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val customBaseUrl: String = "",
-    val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,

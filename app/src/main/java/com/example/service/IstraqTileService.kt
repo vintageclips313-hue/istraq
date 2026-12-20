@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -85,6 +86,7 @@ class IstraqTileService : TileService() {
     private fun updateTileUi(forceActive: Boolean? = null) {
         val tile = qsTile ?: return
         val active = forceActive ?: AppContainer.overlayStateHolder.isFloatingRunning
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_mic)
         tile.label = getString(R.string.tile_label)
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

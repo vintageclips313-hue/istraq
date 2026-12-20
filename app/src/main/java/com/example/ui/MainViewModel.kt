@@ -31,6 +31,8 @@ import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
+import com.example.media.AudioRecorderHelper
+import com.example.media.OfflineArabicSttEngine
 import com.example.service.FloatingAssistantService
 import com.example.service.IstraqAccessibilityService
 import kotlinx.coroutines.CancellationException
@@ -71,7 +73,7 @@ data class MainUiState(
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val customBaseUrl: String = "",
-    val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,
@@ -97,6 +99,10 @@ data class MainUiState(
     val streamingImageAnswer: String = "",
     val hasPendingImage: Boolean = false,
     val pendingImageBytes: ByteArray? = null,
+    val extraDiscussionImages: List<ByteArray> = emptyList(),
+    val isRecordingDiscussionVoice: Boolean = false,
+    val isRecordingPendingVoice: Boolean = false,
+    val discussionVoiceMessage: String = "",
     val isOnboardingCompleted: Boolean = true,
     val showOnboardingReplay: Boolean = false,
 ) {
@@ -136,8 +142,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _imageAnalysisResult = MutableStateFlow<VoiceQueryResult?>(null)
     private val _streamingImageAnswer = MutableStateFlow("")
     private val _pendingImageBytes = MutableStateFlow<ByteArray?>(null)
+    private val _extraDiscussionImages = MutableStateFlow<List<ByteArray>>(emptyList())
+    private val _isRecordingDiscussionVoice = MutableStateFlow(false)
+    private val _isRecordingPendingVoice = MutableStateFlow(false)
+    private val _discussionVoiceMessage = MutableStateFlow("")
     private var lastAnalyzedImageBytes: ByteArray? = null
     private val _showOnboardingReplay = MutableStateFlow(false)
+
+    private val discussionSttEngine by lazy { OfflineArabicSttEngine(getApplication()) }
+    private val discussionAudioRecorder by lazy { AudioRecorderHelper(getApplication()) }
+    private var discussionUsingStt: Boolean = false
+    private var pendingUsingStt: Boolean = false
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -190,10 +205,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val imageDiscussFlow = combine(
         _pendingImageBytes,
         _streamingImageAnswer,
-    ) { pendingBytes, streaming ->
+        _extraDiscussionImages,
+        _isRecordingDiscussionVoice,
+        _discussionVoiceMessage,
+    ) { pendingBytes, streaming, extraImages, recordingDiscuss, voiceMsg ->
         ImageDiscussBundle(
             pendingBytes = pendingBytes,
             streamingAnswer = streaming,
+            extraImages = extraImages,
+            isRecordingDiscussion = recordingDiscuss,
+            voiceMessage = voiceMsg,
         )
     }
 
@@ -201,9 +222,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runtimeFlagsFlow,
         engineFlagsFlow,
         imageDiscussFlow,
+        _isRecordingPendingVoice,
         prefsRepo.state,
-        sessionContextUseCase.sessionTurns,
-    ) { runtime, engine, imageDiscuss, snapshot, turns ->
+    ) { runtime, engine, imageDiscuss, recordingPending, snapshot ->
+        val turns = sessionContextUseCase.sessionTurns.value
         MainUiState(
             permissions = runtime.permissions,
             isServiceRunning = runtime.isRunning,
@@ -241,6 +263,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             streamingImageAnswer = imageDiscuss.streamingAnswer,
             hasPendingImage = imageDiscuss.pendingBytes != null && imageDiscuss.pendingBytes.isNotEmpty(),
             pendingImageBytes = imageDiscuss.pendingBytes,
+            extraDiscussionImages = imageDiscuss.extraImages,
+            isRecordingDiscussionVoice = imageDiscuss.isRecordingDiscussion,
+            isRecordingPendingVoice = recordingPending,
+            discussionVoiceMessage = imageDiscuss.voiceMessage,
             isOnboardingCompleted = snapshot.isOnboardingCompleted,
             showOnboardingReplay = engine.showOnboardingReplay,
         )
@@ -269,6 +295,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class ImageDiscussBundle(
         val pendingBytes: ByteArray?,
         val streamingAnswer: String,
+        val extraImages: List<ByteArray>,
+        val isRecordingDiscussion: Boolean,
+        val voiceMessage: String,
     )
 
     private fun buildInitialState(app: Application): MainUiState {
@@ -451,10 +480,159 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun discussImageResult(discussionNote: String) {
+    fun addExtraDiscussionImage(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImageUri(uri) }
+                if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                    _extraDiscussionImages.value = (_extraDiscussionImages.value + jpegBytes).take(3)
+                    _discussionVoiceMessage.value = ""
+                } else {
+                    _discussionVoiceMessage.value = "تعذر إرفاق الصورة"
+                }
+            }.onFailure { err ->
+                crashLogManager.recordNonFatal("MainViewModel.addExtraDiscussionImage", err)
+                _discussionVoiceMessage.value = "تعذر إرفاق الصورة"
+            }
+        }
+    }
+
+    fun removeExtraDiscussionImage(index: Int) {
+        val current = _extraDiscussionImages.value
+        if (index in current.indices) {
+            _extraDiscussionImages.value = current.filterIndexed { i, _ -> i != index }
+        }
+    }
+
+    fun togglePendingImageVoiceRecording(onTranscribed: (String) -> Unit) {
+        if (_isRecordingPendingVoice.value) {
+            if (pendingUsingStt) {
+                discussionSttEngine.stopListening()
+            } else {
+                discussionAudioRecorder.cancelAndDelete()
+                _isRecordingPendingVoice.value = false
+            }
+            return
+        }
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _discussionVoiceMessage.value = "اسمح بصلاحية الميكروفون للتحدث"
+            return
+        }
+        _discussionVoiceMessage.value = ""
+        val snap = prefsRepo.currentSnapshot()
+        val vocabHint = sessionContextUseCase.buildVocabularyHint(
+            learnedTopics = snap.learnedTopics,
+            learnedExamples = snap.learnedExamples,
+            guidePackName = snap.activeGuidePackLabel,
+        )
+        val started = discussionSttEngine.startListening(
+            vocabularyHint = vocabHint,
+            preferVosk = true,
+            onFinalResult = { spokenText ->
+                _isRecordingPendingVoice.value = false
+                pendingUsingStt = false
+                val clean = spokenText.trim()
+                if (clean.isNotEmpty()) onTranscribed(clean)
+            },
+            onError = { errMsg ->
+                _isRecordingPendingVoice.value = false
+                pendingUsingStt = false
+                _discussionVoiceMessage.value = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على الصوت")
+            },
+        )
+        if (started) {
+            pendingUsingStt = true
+            _isRecordingPendingVoice.value = true
+        } else {
+            _discussionVoiceMessage.value = "تعذر تشغيل الميكروفون"
+        }
+    }
+
+    fun toggleDiscussionVoiceRecording() {
+        if (_isAnalyzingImage.value) return
+        if (_isRecordingDiscussionVoice.value) {
+            if (discussionUsingStt) {
+                discussionSttEngine.stopListening()
+            } else {
+                val file = discussionAudioRecorder.stopAndGetFile()
+                _isRecordingDiscussionVoice.value = false
+                if (file != null) {
+                    viewModelScope.launch {
+                        try {
+                            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                            if (bytes.isNotEmpty()) {
+                                discussImageResult(discussionNote = "", audioBytes = bytes)
+                            }
+                        } finally {
+                            discussionAudioRecorder.deleteFile(file)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _discussionVoiceMessage.value = "اسمح بصلاحية الميكروفون للمناقشة الصوتية"
+            return
+        }
+        _discussionVoiceMessage.value = ""
+        val snap = prefsRepo.currentSnapshot()
+        val needsStt = snap.voiceInputMode == VoiceInputMode.STT_FIRST || !snap.selectedProvider.supportsDirectAudio
+        val hasWhisper = snap.whisperCredentials() != null
+
+        if (needsStt && !hasWhisper && discussionSttEngine.isOfflineOrFallbackAvailable()) {
+            val vocabHint = sessionContextUseCase.buildVocabularyHint(
+                learnedTopics = snap.learnedTopics,
+                learnedExamples = snap.learnedExamples,
+                guidePackName = snap.activeGuidePackLabel,
+            )
+            val started = discussionSttEngine.startListening(
+                vocabularyHint = vocabHint,
+                preferVosk = true,
+                onFinalResult = { spokenText ->
+                    discussionUsingStt = false
+                    _isRecordingDiscussionVoice.value = false
+                    val clean = spokenText.trim()
+                    if (clean.isNotEmpty()) {
+                        discussImageResult(discussionNote = clean)
+                    } else {
+                        _discussionVoiceMessage.value = "لم يتم التقاط كلام واضح"
+                    }
+                },
+                onError = { errMsg ->
+                    discussionUsingStt = false
+                    _isRecordingDiscussionVoice.value = false
+                    _discussionVoiceMessage.value = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على الصوت")
+                },
+            )
+            if (started) {
+                discussionUsingStt = true
+                _isRecordingDiscussionVoice.value = true
+                return
+            }
+        }
+
+        discussionUsingStt = false
+        val started = discussionAudioRecorder.startRecording()
+        if (started) {
+            _isRecordingDiscussionVoice.value = true
+        } else {
+            _discussionVoiceMessage.value = "تعذر تشغيل الميكروفون"
+        }
+    }
+
+    fun discussImageResult(discussionNote: String, audioBytes: ByteArray? = null) {
         val current = _imageAnalysisResult.value ?: return
         val cleanNote = discussionNote.trim()
-        if (cleanNote.isEmpty() || _isAnalyzingImage.value) return
+        val extraImgs = _extraDiscussionImages.value
+        val hasAudio = audioBytes != null && audioBytes.isNotEmpty()
+        if (cleanNote.isEmpty() && !hasAudio && extraImgs.isEmpty()) return
+        if (_isAnalyzingImage.value) return
+        _discussionVoiceMessage.value = ""
+        _extraDiscussionImages.value = emptyList()
         _isAnalyzingImage.value = true
         _streamingImageAnswer.value = ""
         viewModelScope.launch {
@@ -464,6 +642,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     previousAnswer = current.answer,
                     discussionNote = cleanNote,
                     imageBytes = lastAnalyzedImageBytes,
+                    extraImages = extraImgs,
+                    discussionAudioBytes = audioBytes,
                     onPartialAnswer = { chunk ->
                         val clean = chunk.trim()
                         if (clean.isNotEmpty()) {
@@ -503,9 +683,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissImageAnalysisResult() {
+        discussionSttEngine.cancel()
+        discussionAudioRecorder.cancelAndDelete()
+        _isRecordingDiscussionVoice.value = false
+        _isRecordingPendingVoice.value = false
+        _extraDiscussionImages.value = emptyList()
+        _discussionVoiceMessage.value = ""
         _imageAnalysisResult.value = null
         _streamingImageAnswer.value = ""
         lastAnalyzedImageBytes = null
+    }
+
+    override fun onCleared() {
+        runCatching { discussionSttEngine.release() }
+        runCatching { discussionAudioRecorder.cancelAndDelete() }
+        super.onCleared()
     }
 
     fun importTessTrainedDataFromUri(uri: Uri, onComplete: (Result<Boolean>) -> Unit) {

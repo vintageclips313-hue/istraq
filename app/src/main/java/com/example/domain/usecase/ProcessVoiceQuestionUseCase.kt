@@ -101,7 +101,16 @@ class ProcessVoiceQuestionUseCase(
                 if (!ocrResult.isError) {
                     return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
                 }
-                if (ocrResult.answer.contains("إنترنت") || ocrResult.answer.contains("مفتاح") || ocrResult.answer.contains("مشغولة")) {
+                if (
+                    ocrResult.answer.contains("إنترنت") ||
+                    ocrResult.answer.contains("مفتاح") ||
+                    ocrResult.answer.contains("مشغولة") ||
+                    ocrResult.answer.contains("حد الطلبات") ||
+                    ocrResult.answer.contains("ضغط مؤقت") ||
+                    ocrResult.answer.contains("البوابة") ||
+                    ocrResult.answer.contains("انتهت مهلة") ||
+                    ocrResult.answer.contains("خادم المزوّد")
+                ) {
                     return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
                 }
             }
@@ -127,14 +136,18 @@ class ProcessVoiceQuestionUseCase(
     suspend fun discussAnswer(
         previousQuestion: String,
         previousAnswer: String,
-        discussionNote: String,
+        discussionNote: String = "",
         imageBytes: ByteArray? = null,
+        extraImages: List<ByteArray> = emptyList(),
+        discussionAudioBytes: ByteArray? = null,
         onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult {
         val cleanNote = discussionNote.trim()
-        if (cleanNote.isEmpty()) {
+        val allImages = (listOfNotNull(imageBytes) + extraImages).filter { it.isNotEmpty() }
+        val hasAudio = discussionAudioBytes != null && discussionAudioBytes.isNotEmpty()
+        if (cleanNote.isEmpty() && !hasAudio && extraImages.isEmpty()) {
             return VoiceQueryResult(
-                answer = "أضف معلومة أو توضيحاً قبل الإرسال",
+                answer = "تكلّم أو أضف معلومة أو صورة قبل الإرسال",
                 topic = "تنبيه",
                 heard = previousQuestion.trim(),
                 elapsedMs = 0L,
@@ -153,20 +166,32 @@ class ProcessVoiceQuestionUseCase(
             previousQuestion = cleanQuestion,
             previousAnswer = cleanPreviousAnswer,
         )
-        val rawResult = if (imageBytes != null && imageBytes.isNotEmpty()) {
-            voiceAssistantGateway.askFromImage(
-                imageBytes = imageBytes,
-                contextHint = contextHint,
-                config = config,
-                onPartialAnswer = onPartialAnswer,
-            )
-        } else {
-            voiceAssistantGateway.askFromText(
-                spokenText = cleanQuestion.ifBlank { cleanNote },
-                contextHint = contextHint,
-                config = config,
-                onPartialAnswer = onPartialAnswer,
-            )
+        val rawResult = when {
+            allImages.size > 1 || hasAudio -> {
+                voiceAssistantGateway.askMultiModal(
+                    images = allImages,
+                    audioBytes = discussionAudioBytes,
+                    contextHint = contextHint,
+                    config = config,
+                    onPartialAnswer = onPartialAnswer,
+                )
+            }
+            allImages.size == 1 -> {
+                voiceAssistantGateway.askFromImage(
+                    imageBytes = allImages.first(),
+                    contextHint = contextHint,
+                    config = config,
+                    onPartialAnswer = onPartialAnswer,
+                )
+            }
+            else -> {
+                voiceAssistantGateway.askFromText(
+                    spokenText = cleanQuestion.ifBlank { cleanNote },
+                    contextHint = contextHint,
+                    config = config,
+                    onPartialAnswer = onPartialAnswer,
+                )
+            }
         }
         val preservedHeard = rawResult.heard.ifBlank { cleanQuestion }
         return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
@@ -392,6 +417,9 @@ class ProcessVoiceQuestionUseCase(
             activeTopicLetterRule = activeLetterRule,
             riddlesModeEnabled = snapshot.riddlesModeEnabled,
             matchedRiddleType = riddleMatch.matchedTypeName,
+            matchedRiddleFile = riddleMatch.matchedFileName.ifBlank {
+                if (snapshot.riddlesModeEnabled) "riddles_reference.json" else "disabled"
+            },
             riddleHint = riddleMatch.hint,
             lexiconCandidates = lexiconHint.candidates,
             lexiconDefinitions = lexiconHint.matchedDefinitions,

@@ -17,6 +17,9 @@ import com.example.domain.model.LexiconStatus
 import com.example.domain.model.MatchRiddleRuleUseCase
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
+import com.example.domain.model.RiddleMatchResult
+import com.example.domain.model.RiddleQuestionType
+import com.example.domain.model.RiddleRulesPack
 import com.example.domain.model.RiddleRulesProvider
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
@@ -799,18 +802,22 @@ class IstraqDomainTest {
             responseBody = """{"error":{"message":"Service Unavailable"}}""",
             providerLabel = "Gemini",
             modelName = "gemini-3.5-pro",
+            elapsedMs = 1250L,
         )
-        assertEquals("الخدمة مشغولة الآن، أعد المحاولة", busyHttp.userMessage)
+        assertEquals("الخدمة تحت ضغط مؤقت (HTTP 503)، أعد المحاولة", busyHttp.userMessage)
         assertTrue(busyHttp.technicalDetails.contains("503"))
+        assertTrue(busyHttp.technicalDetails.contains("1.3 s") || busyHttp.technicalDetails.contains("1250 ms"))
 
         val authHttp = UserErrorSanitizer.fromHttpFailure(
             code = 401,
             responseBody = "Invalid API key",
             providerLabel = "OpenAI",
             modelName = "gpt-4o-mini",
+            elapsedMs = 420L,
         )
-        assertEquals("تحقق من مفتاح الذكاء الاصطناعي", authHttp.userMessage)
+        assertEquals("تحقق من مفتاح الذكاء الاصطناعي (HTTP 401)", authHttp.userMessage)
         assertTrue(authHttp.technicalDetails.contains("401"))
+        assertTrue(authHttp.technicalDetails.contains("420 ms"))
 
         val failingGateway = object : VoiceAssistantGateway {
             override suspend fun askFromAudio(
@@ -1075,6 +1082,7 @@ class IstraqDomainTest {
         assertTrue(sysOn.contains("عدد الإجابات: 1"))
         assertTrue(diagLogs.last().contains("riddles=true"))
         assertTrue(diagLogs.last().contains("match=مرايا مبهم"))
+        assertTrue(diagLogs.last().contains("file="))
     }
 
     @Test
@@ -1128,6 +1136,7 @@ class IstraqDomainTest {
                         VoiceQueryResult("جواب1 / جواب2", "عام", heard = payload.spokenText, elapsedMs = 12L, isError = false, modelUsed = "gemini-text")
                     }
                     is QueryPayload.Audio -> VoiceQueryResult("", "عام", elapsedMs = 10L, isError = true)
+                    is QueryPayload.MultiModal -> VoiceQueryResult("متعدد", "مرايا مبهم", elapsedMs = 11L, isError = false, modelUsed = "gemini-multimodal")
                 }
             }
 
@@ -1196,6 +1205,238 @@ class IstraqDomainTest {
         assertTrue(capturedSystemInstruction.contains("الإجابة السابقة: قديم"))
         assertTrue(capturedSystemInstruction.contains("عدّل للجمع"))
         assertEquals("جواب1، جواب2", discussedTextOnly.answer)
+    }
+
+    @Test
+    fun `defaults enable local stt and local screenshot without ocr by default`() {
+        val snapshot = PreferencesSnapshot()
+        assertEquals(VoiceInputMode.STT_FIRST, VoiceInputMode.fromPref(null))
+        assertEquals(VoiceInputMode.STT_FIRST, snapshot.voiceInputMode)
+        assertEquals(ScreenCaptureMode.ACCESSIBILITY_FIRST, snapshot.screenCaptureMode)
+        assertFalse(snapshot.useLocalOcrForImages)
+    }
+
+    @Test
+    fun `specialized riddle type file profile includes steps constraints format example and filtered global rules`() {
+        val catalogJson = """
+            {
+              "global_rules": {
+                "number_agreement": "المفرد يقابله مفرد والجمع يقابله جمع.",
+                "unused_rule": "قاعدة غير مطلوبة لهذا النوع."
+              },
+              "question_types": [
+                {
+                  "id": "maraya_mubham",
+                  "name": "مرايا مبهم",
+                  "answer_count": 1,
+                  "rule": "ملخص من الفهرس العام."
+                }
+              ]
+            }
+        """.trimIndent()
+        val profileJson = """
+            {
+              "id": "maraya_mubham",
+              "name": "مرايا مبهم",
+              "aliases": ["لغز المرايا المبهم"],
+              "answer_count": 1,
+              "rule": "كلمتان تشيران إلى مسمى واحد محدد.",
+              "solving_steps": ["حلل الكلمة الأولى", "حلل الكلمة الثانية", "اجمع المعنى المشترك"],
+              "constraints": ["إجابة واحدة فقط"],
+              "output_format": "كلمة واحدة فقط بدون شرح",
+              "example": { "question": "أصفر رنان", "answer": ["الذهب"] },
+              "global_rule_keys": ["number_agreement"]
+            }
+        """.trimIndent()
+
+        val matcher = MatchRiddleRuleUseCase()
+        val pack = matcher.parseJson(catalogJson)
+        val profile = matcher.parseTypeProfileJson(profileJson)
+        assertTrue(pack != null)
+        assertTrue(profile != null)
+
+        val result = matcher.buildSpecializedMatchResult(
+            profile = profile!!,
+            globalRules = pack!!.globalRules,
+            queryText = "مرايا مبهم أصفر رنان",
+        )
+        assertEquals("types/maraya_mubham.json", result.matchedFileName)
+        assertTrue(result.hint.startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+        assertTrue(result.hint.contains("ملف التخصيص النشط: types/maraya_mubham.json"))
+        assertTrue(result.hint.contains("خطوات الحل الدقيقة (داخلياً):"))
+        assertTrue(result.hint.contains("1. حلل الكلمة الأولى"))
+        assertTrue(result.hint.contains("قيود التحقق الإلزامية:"))
+        assertTrue(result.hint.contains("إجابة واحدة فقط"))
+        assertTrue(result.hint.contains("صيغة الإخراج المطلوبة: كلمة واحدة فقط بدون شرح"))
+        assertTrue(result.hint.contains("مثال: أصفر رنان => الذهب"))
+        assertTrue(result.hint.contains("المفرد يقابله مفرد"))
+        assertFalse(result.hint.contains("قاعدة غير مطلوبة لهذا النوع"))
+    }
+
+    @Test
+    fun `voice-first multimodal discussion routes extra images and audio through askMultiModal`() = runTest {
+        val sampleJson = """
+            {
+              "global_rules": { "number_agreement": "المفرد يقابله مفرد." },
+              "question_types": [
+                { "id": "maraya_mubham", "name": "مرايا مبهم", "answer_count": 1, "rule": "كلمتان لمسمى واحد." }
+              ]
+            }
+        """.trimIndent()
+        val matcher = MatchRiddleRuleUseCase()
+        val pack = matcher.parseJson(sampleJson)
+        val riddleProvider = object : RiddleRulesProvider {
+            override fun buildCompactHint(queryText: String): String = matchWithDiagnostics(queryText).hint
+            override fun matchWithDiagnostics(queryText: String) = matcher.buildMatchResult(pack, queryText)
+        }
+
+        var capturedMultiModal: QueryPayload.MultiModal? = null
+        var capturedConfig: AiRequestConfig? = null
+        val diagLogs = mutableListOf<String>()
+
+        val fakeClient = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
+            ): VoiceQueryResult {
+                capturedConfig = config
+                if (payload is QueryPayload.MultiModal) {
+                    capturedMultiModal = payload
+                    return VoiceQueryResult("الذهب", "مرايا مبهم", heard = "مرايا مبهم", elapsedMs = 20L, isError = false, modelUsed = "gemini-mm")
+                }
+                return VoiceQueryResult("", "عام", elapsedMs = 10L, isError = true)
+            }
+
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+        }
+        val fakeStt = object : SpeechToTextEngine {
+            override suspend fun transcribe(audioBytes: ByteArray, config: AiRequestConfig, vocabularyHint: String) =
+                Result.success("ركز على الحرف الثالث في الصورة الثانية")
+        }
+        val realRouter = GatewayRouter(
+            geminiClient = fakeClient,
+            openAiClient = fakeClient,
+            anthropicClient = fakeClient,
+            sttEngine = fakeStt,
+            letterValidator = ArabicLetterValidator(),
+            onDiagnosticLog = { diagLogs.add(it) },
+        )
+
+        val prefs = FakePreferencesRepository(
+            PreferencesSnapshot(
+                riddlesModeEnabled = true,
+                voiceInputMode = VoiceInputMode.STT_FIRST,
+            )
+        )
+        val uc = ProcessVoiceQuestionUseCase(
+            preferencesRepository = prefs,
+            voiceAssistantGateway = realRouter,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            riddleRulesProvider = riddleProvider,
+        )
+
+        val originalImg = byteArrayOf(1, 2, 3)
+        val extraImg = byteArrayOf(4, 5, 6, 7)
+        val voiceBytes = byteArrayOf(9, 8, 7, 6)
+
+        // STT_FIRST mode transcribes discussion voice + merges original & extra images into MultiModal payload
+        val sttResult = uc.discussAnswer(
+            previousQuestion = "مرايا مبهم أصفر رنان",
+            previousAnswer = "نحاس",
+            discussionNote = "",
+            imageBytes = originalImg,
+            extraImages = listOf(extraImg),
+            discussionAudioBytes = voiceBytes,
+        )
+        assertEquals("الذهب", sttResult.answer)
+        assertEquals(2, capturedMultiModal?.images?.size)
+        assertNull(capturedMultiModal?.audioBytes)
+        assertTrue(capturedConfig?.systemInstruction.orEmpty().contains("ركز على الحرف الثالث في الصورة الثانية"))
+        assertTrue(capturedConfig?.systemInstruction.orEmpty().contains("السؤال السابق: مرايا مبهم أصفر رنان"))
+        assertTrue(capturedConfig?.systemInstruction.orEmpty().contains("الإجابة السابقة: نحاس"))
+        assertTrue(diagLogs.last().contains("file="))
+
+        // DIRECT_AUDIO mode sends audio bytes directly alongside original & extra images
+        prefs.setVoiceInputMode(VoiceInputMode.DIRECT_AUDIO)
+        capturedMultiModal = null
+        val directResult = uc.discussAnswer(
+            previousQuestion = "مرايا مبهم أصفر رنان",
+            previousAnswer = "نحاس",
+            discussionNote = "",
+            imageBytes = originalImg,
+            extraImages = listOf(extraImg),
+            discussionAudioBytes = voiceBytes,
+        )
+        assertEquals("الذهب", directResult.answer)
+        assertEquals(2, capturedMultiModal?.images?.size)
+        assertEquals(4, capturedMultiModal?.audioBytes?.size)
+        assertTrue(capturedConfig?.systemInstruction.orEmpty().startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+    }
+
+    @Test
+    fun `error sanitizer distinguishes HTTP 429 503 502 and ignores unrelated digits`() {
+        val r429 = UserErrorSanitizer.fromHttpFailure(429, "Quota exceeded", "Gemini", "gemini-4-hydrogen", elapsedMs = 800L)
+        val r503 = UserErrorSanitizer.fromHttpFailure(503, "Overloaded", "Gemini", "gemini-4-hydrogen", elapsedMs = 1400L)
+        val r502 = UserErrorSanitizer.fromHttpFailure(502, "Bad Gateway", "Gemini", "gemini-3.5-flash-lite", elapsedMs = 950L)
+
+        assertTrue(r429.userMessage.contains("429"))
+        assertTrue(r503.userMessage.contains("503"))
+        assertTrue(r502.userMessage.contains("502"))
+        assertTrue(r429.userMessage != r503.userMessage)
+        assertTrue(r503.userMessage != r502.userMessage)
+        assertTrue(r429.technicalDetails.contains("800 ms"))
+        assertTrue(r503.technicalDetails.contains("1400 ms"))
+        assertTrue(r502.technicalDetails.contains("950 ms"))
+
+        val bareDigitsErr = UserErrorSanitizer.fromThrowable(
+            t = IllegalStateException("Parse failure at elapsed=500ms near line 502"),
+            providerLabel = "Gemini",
+            modelName = "gemini-4-hydrogen",
+            elapsedMs = 500L,
+        )
+        assertTrue(!bareDigitsErr.userMessage.contains("مشغولة"))
+        assertTrue(!bareDigitsErr.userMessage.contains("ضغط مؤقت"))
+        assertTrue(!bareDigitsErr.userMessage.contains("البوابة"))
+        assertTrue(bareDigitsErr.technicalDetails.contains("500 ms"))
+
+        val explicitGatewayErr = UserErrorSanitizer.fromThrowable(
+            t = IllegalStateException("HTTP 502 Bad Gateway"),
+            providerLabel = "Gemini",
+            modelName = "gemini-4-hydrogen",
+            elapsedMs = 700L,
+        )
+        assertTrue(explicitGatewayErr.userMessage.contains("البوابة"))
+    }
+
+    @Test
+    fun `riddle rule hint is capped to MAX_RIDDLE_HINT_CHARS even for oversized packs`() {
+        val longRule = "قاعدة طويلة جداً ".repeat(260)
+        val bigTypes = (1..10).map { i ->
+            RiddleQuestionType(
+                id = "type_$i",
+                name = "نوع رقم $i",
+                answerCount = 1,
+                rule = longRule,
+                exampleQuestion = "سؤال تجريبي $i",
+                exampleAnswers = listOf("جواب"),
+            )
+        }
+        val bigPack = RiddleRulesPack(questionTypes = bigTypes)
+        val matcher = MatchRiddleRuleUseCase()
+
+        val matched = matcher.buildMatchResult(bigPack, "نوع رقم 1")
+        assertTrue(matched.hint.length <= MatchRiddleRuleUseCase.MAX_RIDDLE_HINT_CHARS)
+        assertTrue(matched.hint.isNotEmpty())
+
+        val fallback = matcher.buildMatchResult(bigPack, "استفهام عام مختلف تماما")
+        assertTrue(fallback.hint.length <= MatchRiddleRuleUseCase.MAX_RIDDLE_HINT_CHARS)
+        assertEquals(RiddleMatchResult.STATUS_FALLBACK_CATALOG, fallback.status)
     }
 
     private class FakePreferencesRepository(initial: PreferencesSnapshot) : PreferencesRepository {

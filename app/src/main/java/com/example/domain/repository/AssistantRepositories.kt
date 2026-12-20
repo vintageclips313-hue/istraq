@@ -96,7 +96,7 @@ data class AiRequestConfig(
     val useGoogleSearch: Boolean = true,
     val useLocalOcr: Boolean = false,
     val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
-    val voiceInputMode: VoiceInputMode = VoiceInputMode.DIRECT_AUDIO,
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val whisperProvider: AiProvider? = null,
     val whisperApiKey: String = "",
     val vocabularyHint: String = "",
@@ -104,6 +104,7 @@ data class AiRequestConfig(
     val activeTopicLetterRule: String = "",
     val riddlesModeEnabled: Boolean = false,
     val matchedRiddleType: String = "disabled",
+    val matchedRiddleFile: String = "disabled",
     val riddleHint: String = "",
     val systemInstruction: String = "",
     val lexiconCandidates: List<String> = emptyList(),
@@ -132,6 +133,21 @@ interface VoiceAssistantGateway {
         config: AiRequestConfig,
         onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult
+
+    suspend fun askMultiModal(
+        images: List<ByteArray>,
+        audioBytes: ByteArray? = null,
+        contextHint: String,
+        config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)? = null,
+    ): VoiceQueryResult {
+        val validImages = images.filter { it.isNotEmpty() }
+        return when {
+            validImages.isNotEmpty() -> askFromImage(validImages.first(), contextHint, config, onPartialAnswer)
+            audioBytes != null && audioBytes.isNotEmpty() -> askFromAudio(audioBytes, contextHint, config, onPartialAnswer)
+            else -> askFromText(contextHint.ifBlank { "حلّل الطلب" }, contextHint, config, onPartialAnswer)
+        }
+    }
 
     suspend fun extractSpokenAnswerOnly(
         audioBytes: ByteArray,

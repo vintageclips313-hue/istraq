@@ -27,10 +27,25 @@ data class RiddleRulesPack(
     val questionTypes: List<RiddleQuestionType> = emptyList(),
 )
 
+data class RiddleTypeProfile(
+    val id: String,
+    val name: String,
+    val aliases: List<String> = emptyList(),
+    val answerCount: Int = 1,
+    val rule: String = "",
+    val solvingSteps: List<String> = emptyList(),
+    val constraints: List<String> = emptyList(),
+    val outputFormat: String = "",
+    val exampleQuestion: String = "",
+    val exampleAnswers: List<String> = emptyList(),
+    val globalRuleKeys: List<String> = emptyList(),
+)
+
 data class RiddleMatchResult(
     val hint: String,
     val matchedTypeName: String,
     val status: String,
+    val matchedFileName: String = "",
 ) {
     companion object {
         const val STATUS_DISABLED = "disabled"
@@ -42,6 +57,7 @@ data class RiddleMatchResult(
             hint = "",
             matchedTypeName = STATUS_DISABLED,
             status = STATUS_DISABLED,
+            matchedFileName = STATUS_DISABLED,
         )
     }
 }
@@ -56,12 +72,14 @@ interface RiddleRulesProvider {
                 hint = hint,
                 matchedTypeName = "matched",
                 status = RiddleMatchResult.STATUS_MATCHED,
+                matchedFileName = "riddles_reference.json",
             )
         } else {
             RiddleMatchResult(
                 hint = "",
                 matchedTypeName = "none",
                 status = RiddleMatchResult.STATUS_FALLBACK_CATALOG,
+                matchedFileName = "riddles_reference.json",
             )
         }
     }
@@ -125,6 +143,94 @@ class MatchRiddleRuleUseCase {
         }.getOrNull()
     }
 
+    fun parseTypeProfileJson(rawJson: String): RiddleTypeProfile? {
+        if (rawJson.isBlank()) return null
+        return runCatching {
+            val obj = MiniJsonReader(rawJson).parseValue() as? Map<*, *> ?: return null
+            val name = ((obj["name"] ?: obj["type"]) as? String)?.trim().orEmpty()
+            val rule = ((obj["rule"] ?: obj["description"] ?: obj["explanation"]) as? String)?.trim().orEmpty()
+            val id = (obj["id"] as? String)?.trim()?.takeIf(String::isNotEmpty) ?: name
+            if (id.isEmpty() || name.isEmpty() || rule.isEmpty()) return null
+            val count = (obj["answer_count"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+            val aliases = (obj["aliases"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val steps = (obj["solving_steps"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val constraints = (obj["constraints"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val outputFormat = (obj["output_format"] as? String)?.trim().orEmpty()
+            val globalRuleKeys = (obj["global_rule_keys"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val exObj = obj["example"] as? Map<*, *>
+            val exQ = (exObj?.get("question") as? String)?.trim().orEmpty()
+            val exAns = (exObj?.get("answer") as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            RiddleTypeProfile(
+                id = id,
+                name = name,
+                aliases = aliases,
+                answerCount = count,
+                rule = rule,
+                solvingSteps = steps,
+                constraints = constraints,
+                outputFormat = outputFormat,
+                exampleQuestion = exQ,
+                exampleAnswers = exAns,
+                globalRuleKeys = globalRuleKeys,
+            )
+        }.getOrNull()
+    }
+
+    fun buildSpecializedMatchResult(
+        profile: RiddleTypeProfile,
+        globalRules: RiddleGlobalRules,
+        queryText: String,
+        sourceFile: String = "types/${profile.id}.json",
+    ): RiddleMatchResult {
+        val normalizedQuery = normalizeArabicForMatch(queryText)
+        val sb = StringBuilder()
+        sb.appendLine(MANDATORY_HEADER)
+        sb.appendLine("ملف التخصيص النشط: $sourceFile")
+        sb.appendLine("نوع السؤال: ${profile.name}")
+        sb.appendLine("عدد الإجابات: ${profile.answerCount}")
+        sb.appendLine("القاعدة: ${profile.rule}")
+        if (profile.solvingSteps.isNotEmpty()) {
+            sb.appendLine("خطوات الحل الدقيقة (داخلياً):")
+            profile.solvingSteps.forEachIndexed { idx, step ->
+                sb.appendLine("${idx + 1}. $step")
+            }
+        }
+        if (profile.constraints.isNotEmpty()) {
+            sb.appendLine("قيود التحقق الإلزامية:")
+            profile.constraints.forEach { sb.appendLine("- $it") }
+        }
+        if (profile.outputFormat.isNotBlank()) {
+            sb.appendLine("صيغة الإخراج المطلوبة: ${profile.outputFormat}")
+        }
+        if (profile.exampleQuestion.isNotBlank() && profile.exampleAnswers.isNotEmpty()) {
+            sb.appendLine("مثال: ${profile.exampleQuestion} => ${profile.exampleAnswers.joinToString("، ")}")
+        }
+        appendRelevantGlobalRules(
+            sb = sb,
+            g = globalRules,
+            rawQuery = queryText,
+            normalizedQuery = normalizedQuery,
+            includeAllOnFallback = false,
+            allowedKeys = profile.globalRuleKeys.toSet().takeIf { it.isNotEmpty() },
+        )
+        return RiddleMatchResult(
+            hint = sb.toString().trim().take(MAX_RIDDLE_HINT_CHARS),
+            matchedTypeName = profile.name,
+            status = RiddleMatchResult.STATUS_MATCHED,
+            matchedFileName = sourceFile,
+        )
+    }
+
     fun matchQuestionType(pack: RiddleRulesPack, queryText: String): RiddleQuestionType? {
         val normalizedQuery = normalizeArabicForMatch(queryText)
         if (normalizedQuery.isEmpty()) return null
@@ -168,6 +274,7 @@ class MatchRiddleRuleUseCase {
                 hint = "",
                 matchedTypeName = RiddleMatchResult.STATUS_LOAD_FAILED,
                 status = RiddleMatchResult.STATUS_LOAD_FAILED,
+                matchedFileName = RiddleMatchResult.STATUS_LOAD_FAILED,
             )
         }
 
@@ -186,9 +293,10 @@ class MatchRiddleRuleUseCase {
             }
             appendRelevantGlobalRules(sb, g, queryText, normalizedQuery, includeAllOnFallback = false)
             return RiddleMatchResult(
-                hint = sb.toString().trim(),
+                hint = sb.toString().trim().take(MAX_RIDDLE_HINT_CHARS),
                 matchedTypeName = matched.name,
                 status = RiddleMatchResult.STATUS_MATCHED,
+                matchedFileName = "riddles_reference.json",
             )
         }
 
@@ -206,9 +314,10 @@ class MatchRiddleRuleUseCase {
             sb.appendLine("- ${type.name} (عدد ${type.answerCount}): ${type.rule}$exampleSuffix")
         }
         return RiddleMatchResult(
-            hint = sb.toString().trim(),
+            hint = sb.toString().trim().take(MAX_RIDDLE_HINT_CHARS),
             matchedTypeName = "catalog_fallback",
             status = RiddleMatchResult.STATUS_FALLBACK_CATALOG,
+            matchedFileName = "riddles_reference.json",
         )
     }
 
@@ -270,13 +379,15 @@ class MatchRiddleRuleUseCase {
         rawQuery: String,
         normalizedQuery: String,
         includeAllOnFallback: Boolean,
+        allowedKeys: Set<String>? = null,
     ) {
+        fun allowed(key: String): Boolean = allowedKeys == null || key in allowedKeys
         val globals = mutableListOf<String>()
         val hasDigits = rawQuery.any { it.isDigit() || it in '٠'..'٩' || it in '۰'..'۹' }
-        if (g.lengthHint.isNotBlank() && (hasDigits || includeAllOnFallback)) {
+        if (allowed("length_hint") && g.lengthHint.isNotBlank() && (hasDigits || includeAllOnFallback)) {
             globals.add(g.lengthHint)
         }
-        if (g.numberAgreement.isNotBlank()) {
+        if (allowed("number_agreement") && g.numberAgreement.isNotBlank()) {
             globals.add(g.numberAgreement)
         }
         val matchedShifts = g.phoneticShifts.entries.filter { (dialect, _) ->
@@ -284,18 +395,20 @@ class MatchRiddleRuleUseCase {
             cleanDialect.isNotEmpty() && normalizedQuery.contains(cleanDialect)
         }
         val mentionsDialect = matchedShifts.isNotEmpty() || normalizedQuery.contains("لهج") || normalizedQuery.contains("نطق")
-        if (g.dialectRule.isNotBlank() && (mentionsDialect || includeAllOnFallback)) {
+        if (allowed("dialect_rule") && g.dialectRule.isNotBlank() && (mentionsDialect || includeAllOnFallback)) {
             globals.add(g.dialectRule)
         }
-        if (matchedShifts.isNotEmpty()) {
-            globals.add("تحويل صوتي: ${matchedShifts.joinToString("؛ ") { "${it.key}: ${it.value}" }}")
-        } else if (includeAllOnFallback && g.phoneticShifts.isNotEmpty()) {
-            globals.add("التحويلات الصوتية: ${g.phoneticShifts.entries.joinToString("؛ ") { "${it.key}: ${it.value}" }}")
+        if (allowed("phonetic_shifts")) {
+            if (matchedShifts.isNotEmpty()) {
+                globals.add("تحويل صوتي: ${matchedShifts.joinToString("؛ ") { "${it.key}: ${it.value}" }}")
+            } else if (includeAllOnFallback && g.phoneticShifts.isNotEmpty()) {
+                globals.add("التحويلات الصوتية: ${g.phoneticShifts.entries.joinToString("؛ ") { "${it.key}: ${it.value}" }}")
+            }
         }
-        if (g.synonymFallback.isNotBlank()) {
+        if (allowed("synonym_fallback") && g.synonymFallback.isNotBlank()) {
             globals.add(g.synonymFallback)
         }
-        if (g.rareLexiconRule.isNotBlank() && (includeAllOnFallback || normalizedQuery.contains("معجم") || normalizedQuery.contains("نادر") || normalizedQuery.contains("فصحى"))) {
+        if (allowed("rare_lexicon_rule") && g.rareLexiconRule.isNotBlank() && (includeAllOnFallback || normalizedQuery.contains("معجم") || normalizedQuery.contains("نادر") || normalizedQuery.contains("فصحى"))) {
             globals.add(g.rareLexiconRule)
         }
         if (globals.isNotEmpty()) {
@@ -462,6 +575,7 @@ class MatchRiddleRuleUseCase {
     }
 
     companion object {
+        const val MAX_RIDDLE_HINT_CHARS = 2200
         const val MANDATORY_HEADER =
             "وضع الألغاز مُفعّل: طبّق هذه القاعدة حرفياً مع جميع قيودها وأمثلتها قبل استخراج أقصر جواب مباشر."
         const val MANDATORY_FALLBACK_HEADER =

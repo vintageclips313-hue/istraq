@@ -43,11 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.domain.model.AiProvider
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
@@ -769,7 +769,7 @@ fun AdvancedSettingsSectionContent(
                         Text(
                             text = uiState.lastCrashLog.take(1500),
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier

@@ -8,6 +8,7 @@ import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
+import com.example.domain.model.MatchRiddleRuleUseCase
 import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -119,6 +120,84 @@ class GatewayRouter(
         )
     }
 
+    override suspend fun askMultiModal(
+        images: List<ByteArray>,
+        audioBytes: ByteArray?,
+        contextHint: String,
+        config: AiRequestConfig,
+        onPartialAnswer: ((String) -> Unit)?,
+    ): VoiceQueryResult = withContext(Dispatchers.IO) {
+        val startMs = nowMs()
+        val validImages = images.filter { it.isNotEmpty() }
+        val hasAudio = audioBytes != null && audioBytes.isNotEmpty()
+        var effectiveContext = contextHint
+        var payloadToSend: QueryPayload? = null
+        var spokenTranscript: String? = null
+
+        if (hasAudio && audioBytes != null) {
+            if (config.provider == AiProvider.GEMINI && config.voiceInputMode == VoiceInputMode.DIRECT_AUDIO) {
+                payloadToSend = QueryPayload.MultiModal(images = validImages, audioBytes = audioBytes)
+            } else {
+                val sttResult = sttEngine.transcribe(audioBytes, config)
+                val transcript = sttResult.getOrNull()?.trim().orEmpty()
+                if (transcript.isEmpty() && validImages.isEmpty() && effectiveContext.isBlank()) {
+                    val err = sttResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "تعذر تفريغ الملاحظة الصوتية"
+                    val failRes = VoiceQueryResult(
+                        answer = err,
+                        topic = "عام",
+                        elapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(nowMs() - startMs),
+                        isError = true,
+                    )
+                    emitDiagnostic(config, failRes)
+                    return@withContext failRes
+                }
+                if (transcript.isNotEmpty()) {
+                    spokenTranscript = transcript
+                    effectiveContext = listOf(
+                        effectiveContext,
+                        "ملاحظة صوتية للمستخدم: $transcript",
+                    ).filter { it.isNotBlank() }.joinToString("\n")
+                }
+            }
+        }
+
+        val finalPayload = payloadToSend ?: when {
+            validImages.size > 1 -> QueryPayload.MultiModal(images = validImages)
+            validImages.size == 1 -> QueryPayload.Image(validImages.first())
+            else -> QueryPayload.Text(spokenTranscript ?: effectiveContext.ifBlank { "حلّل الطلب" })
+        }
+
+        val enrichedConfig = if (!spokenTranscript.isNullOrBlank()) {
+            enrichConfigFromLexiconIfEmpty(spokenTranscript, config)
+        } else {
+            config
+        }
+        val isVision = validImages.isNotEmpty()
+        val sysInstruction = buildSystemInstruction(effectiveContext, enrichedConfig, isVision = isVision)
+        val userPrompt = buildString {
+            append(buildUserPrompt(spokenText = spokenTranscript, contextHint = effectiveContext, isVision = isVision))
+            if (validImages.size > 1) {
+                append("\nمرفق ${validImages.size} صور: اجمع المعلومات من جميع الصور معاً قبل الإجابة.")
+            }
+            if (finalPayload is QueryPayload.MultiModal && finalPayload.audioBytes != null) {
+                append("\nاستمع أيضاً للتسجيل الصوتي المرفق كمعلومة/تصحيح مباشر على الإجابة.")
+            }
+        }
+        val result = executeWithValidation(
+            payload = finalPayload,
+            prompt = userPrompt,
+            config = enrichedConfig.copy(systemInstruction = sysInstruction),
+            startMs = startMs,
+            onPartialAnswer = onPartialAnswer,
+        )
+        if (result.heard.isBlank() && !spokenTranscript.isNullOrBlank()) {
+            result.copy(heard = spokenTranscript)
+        } else {
+            result
+        }
+    }
+
     override suspend fun extractSpokenAnswerOnly(
         audioBytes: ByteArray,
         topic: String,
@@ -228,7 +307,7 @@ class GatewayRouter(
         isVision: Boolean,
     ): String = buildString {
         if (config.riddlesModeEnabled && config.riddleHint.isNotBlank()) {
-            appendLine(config.riddleHint.trim())
+            appendLine(config.riddleHint.trim().take(MatchRiddleRuleUseCase.MAX_RIDDLE_HINT_CHARS))
             appendLine()
         }
 
@@ -333,8 +412,9 @@ class GatewayRouter(
         val modelLabel = result.modelUsed.ifBlank { config.modelName }
         val statusLabel = if (result.isError) "err" else "ok"
         val riddleType = if (config.riddlesModeEnabled) config.matchedRiddleType else "disabled"
+        val riddleFile = if (config.riddlesModeEnabled) config.matchedRiddleFile.ifBlank { "none" } else "disabled"
         onDiagnosticLog?.invoke(
-            "REQ riddles=${config.riddlesModeEnabled} match=$riddleType model=$modelLabel search=$searchFlag thinking=${config.thinkingMode.name} elapsed=${result.elapsedMs}ms status=$statusLabel"
+            "REQ riddles=${config.riddlesModeEnabled} match=$riddleType file=$riddleFile model=$modelLabel search=$searchFlag thinking=${config.thinkingMode.name} elapsed=${result.elapsedMs}ms status=$statusLabel"
         )
     }
 
