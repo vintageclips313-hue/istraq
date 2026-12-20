@@ -57,16 +57,16 @@ class OpenAiCompatibleClient(
         }
 
         val useStream = onPartialText != null
+        val messages = JSONArray().apply {
+            val sys = config.systemInstruction.trim()
+            if (sys.isNotEmpty()) {
+                put(JSONObject().put("role", "system").put("content", sys))
+            }
+            put(JSONObject().put("role", "user").put("content", messageContent))
+        }
         val body = JSONObject().apply {
             put("model", modelName)
-            put(
-                "messages",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("content", messageContent)
-                )
-            )
+            put("messages", messages)
             put("temperature", 0.1)
             put("max_tokens", MAX_TOKENS)
             if (useStream) put("stream", true)
@@ -228,7 +228,7 @@ class OpenAiCompatibleClient(
 
     companion object {
         private const val TAG = "OpenAiCompatClient"
-        private const val MAX_TOKENS = 384
+        private const val MAX_TOKENS = 1024
     }
 }
 

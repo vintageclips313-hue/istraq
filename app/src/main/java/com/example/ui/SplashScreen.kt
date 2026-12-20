@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,7 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -47,7 +46,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Interactive Obsidian & Gold splash screen (~1.4s duration with instant tap-to-skip).
- * Subtly winks the 4-point golden sparkle star dot above the letter «ق» in the wordmark.
+ * Features the star-free brushed-gold wordmark with a subtle expanding acoustic horizon rule.
  */
 @Composable
 fun SplashScreen(
@@ -55,11 +54,10 @@ fun SplashScreen(
 ) {
     val logoAlpha = remember { Animatable(0f) }
     val logoScale = remember { Animatable(0.95f) }
-    val glintIntensity = remember { Animatable(0f) }
+    val lineProgress = remember { Animatable(0f) }
     val signatureAlpha = remember { Animatable(0f) }
 
     val primaryGold = MaterialTheme.colorScheme.primary
-    val creamText = MaterialTheme.colorScheme.onBackground
     val mutedGold = MaterialTheme.colorScheme.onSurfaceVariant
 
     LaunchedEffect(Unit) {
@@ -70,15 +68,12 @@ fun SplashScreen(
             logoScale.animateTo(1f, animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(220L)
-            signatureAlpha.animateTo(1f, animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            delay(180L)
+            lineProgress.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(400L)
-            glintIntensity.animateTo(1f, animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing))
-            glintIntensity.animateTo(0.15f, animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing))
-            glintIntensity.animateTo(0.75f, animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
-            glintIntensity.animateTo(0f, animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
+            delay(220L)
+            signatureAlpha.animateTo(1f, animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing))
         }
         delay(1400L)
         onFinished()
@@ -100,11 +95,11 @@ fun SplashScreen(
             // Subtle warm radial glow behind the wordmark
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height * 0.46f)
-                val radius = size.minDimension * 0.58f
+                val radius = size.minDimension * 0.56f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryGold.copy(alpha = 0.09f * logoAlpha.value),
+                            primaryGold.copy(alpha = 0.08f * logoAlpha.value),
                             Color.Transparent,
                         ),
                         center = center,
@@ -122,70 +117,58 @@ fun SplashScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 32.dp),
             ) {
-                // Force LTR coordinate space inside wordmark overlay so the star coordinate matches the drawable asset
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .widthIn(max = 310.dp)
-                            .fillMaxWidth(0.76f)
-                            .aspectRatio(2.7f)
-                            .graphicsLayer {
-                                alpha = logoAlpha.value
-                                scaleX = logoScale.value
-                                scaleY = logoScale.value
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.istraq_wordmark_transparent),
-                            contentDescription = "استراق",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .fillMaxWidth(0.76f)
+                        .aspectRatio(2.27f)
+                        .graphicsLayer {
+                            alpha = logoAlpha.value
+                            scaleX = logoScale.value
+                            scaleY = logoScale.value
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.istraq_wordmark_transparent),
+                        contentDescription = "استراق",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Subtle expanding acoustic hairline accent (no star/sparkle)
+                Canvas(
+                    modifier = Modifier
+                        .widthIn(max = 180.dp)
+                        .fillMaxWidth(0.45f)
+                        .height(3.dp)
+                ) {
+                    val halfSpan = (size.width / 2f) * lineProgress.value
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    if (halfSpan > 1f) {
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    primaryGold.copy(alpha = 0.78f * logoAlpha.value),
+                                    Color.Transparent,
+                                ),
+                                startX = cx - halfSpan,
+                                endX = cx + halfSpan,
+                            ),
+                            start = Offset(cx - halfSpan, cy),
+                            end = Offset(cx + halfSpan, cy),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
-
-                        // Subtle 4-point star wink aligned to the left dot of «ق»
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val g = glintIntensity.value
-                            if (g > 0.01f) {
-                                val starCenter = Offset(size.width * 0.172f, size.height * 0.185f)
-                                val outerR = (size.minDimension * 0.13f) * (0.7f + 0.55f * g)
-                                val innerR = outerR * 0.22f
-
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            creamText.copy(alpha = 0.6f * g),
-                                            primaryGold.copy(alpha = 0.35f * g),
-                                            Color.Transparent,
-                                        ),
-                                        center = starCenter,
-                                        radius = outerR * 1.9f,
-                                    ),
-                                    center = starCenter,
-                                    radius = outerR * 1.9f,
-                                )
-
-                                val starPath = Path().apply {
-                                    moveTo(starCenter.x, starCenter.y - outerR)
-                                    lineTo(starCenter.x + innerR, starCenter.y - innerR)
-                                    lineTo(starCenter.x + outerR, starCenter.y)
-                                    lineTo(starCenter.x + innerR, starCenter.y + innerR)
-                                    lineTo(starCenter.x, starCenter.y + outerR)
-                                    lineTo(starCenter.x - innerR, starCenter.y + innerR)
-                                    lineTo(starCenter.x - outerR, starCenter.y)
-                                    lineTo(starCenter.x - innerR, starCenter.y - innerR)
-                                    close()
-                                }
-                                drawPath(
-                                    path = starPath,
-                                    color = creamText.copy(alpha = 0.92f * g),
-                                )
-                            }
-                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = "تطوير: ربيع العراقي",

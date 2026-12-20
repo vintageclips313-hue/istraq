@@ -32,6 +32,10 @@ class CrashLogManager(context: Context) {
         }
     }
 
+    fun recordDiagnosticLine(entry: String) {
+        recordModelAttempt(entry)
+    }
+
     fun recordModelAttempt(entry: String) {
         val clean = entry.trim()
         if (clean.isEmpty()) return

@@ -305,13 +305,16 @@ class ProcessVoiceQuestionUseCase(
         previousAnswer: String = "",
     ): Pair<String, AiRequestConfig> {
         val snapshot = preferencesRepository.currentSnapshot()
-        val riddleHint = if (snapshot.riddlesModeEnabled && riddleRulesProvider != null) {
-            val queryForRiddle = spokenHintText.ifBlank {
-                if (snapshot.manualTopic != PreferencesSnapshot.MODE_AUTO) snapshot.manualTopic else ""
-            }
-            riddleRulesProvider.buildCompactHint(queryForRiddle)
+        val riddleMatch = if (snapshot.riddlesModeEnabled && riddleRulesProvider != null) {
+            val queryForRiddle = listOf(previousQuestion, spokenHintText, discussionNote)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .ifBlank {
+                    if (snapshot.manualTopic != PreferencesSnapshot.MODE_AUTO) snapshot.manualTopic else ""
+                }
+            riddleRulesProvider.matchWithDiagnostics(queryForRiddle)
         } else {
-            ""
+            com.example.domain.model.RiddleMatchResult.DISABLED
         }
         val cleanNote = discussionNote.trim()
         val cleanPrevQ = previousQuestion.trim()
@@ -322,7 +325,7 @@ class ProcessVoiceQuestionUseCase(
                 if (cleanPrevQ.isNotBlank()) appendLine("السؤال السابق: $cleanPrevQ")
                 if (cleanPrevA.isNotBlank()) appendLine("الإجابة السابقة: $cleanPrevA")
                 if (cleanNote.isNotBlank()) appendLine("معلومة/تصحيح المستخدم: $cleanNote")
-                append("أعد الإجابة المعدّلة فقط: أقصر جواب مباشر، فاصلة واحدة (، ) بين الإجابات، وأرقام إنجليزية (0-9) فقط.")
+                append("أعد الإجابة المعدّلة فقط: أقصر جواب مباشر، فاصلة عربية (، ) بين الإجابات، وأرقام إنجليزية (0-9) فقط.")
             }
             cleanNote.isNotBlank() -> "معلومة إضافية للسؤال (استخدمها كسياق مباشر قبل الإجابة): $cleanNote"
             else -> ""
@@ -334,8 +337,8 @@ class ProcessVoiceQuestionUseCase(
             guidePackName = snapshot.activeGuidePackLabel,
             guideInstruction = snapshot.importedGuideInstruction,
         )
-        // Strict order: matched riddle rule first, then discussion context, then general session context
-        val contextHint = listOf(riddleHint, discussionBlock, baseContextHint)
+        // Strict order: discussion context and general session context (riddleHint travels explicitly in AiRequestConfig -> top of systemInstruction)
+        val contextHint = listOf(discussionBlock, baseContextHint)
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
         val vocabHint = sessionContextUseCase.buildVocabularyHint(
@@ -387,6 +390,9 @@ class ProcessVoiceQuestionUseCase(
             vocabularyHint = vocabHint,
             activeTopicRuleText = activeRuleText,
             activeTopicLetterRule = activeLetterRule,
+            riddlesModeEnabled = snapshot.riddlesModeEnabled,
+            matchedRiddleType = riddleMatch.matchedTypeName,
+            riddleHint = riddleMatch.hint,
             lexiconCandidates = lexiconHint.candidates,
             lexiconDefinitions = lexiconHint.matchedDefinitions,
             lexiconCollocations = lexiconHint.matchedCollocations,

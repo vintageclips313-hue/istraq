@@ -54,6 +54,10 @@ class AnthropicClient(
         val body = JSONObject().apply {
             put("model", modelName)
             put("max_tokens", MAX_TOKENS)
+            val sys = config.systemInstruction.trim()
+            if (sys.isNotEmpty()) {
+                put("system", sys)
+            }
             if (useStream) put("stream", true)
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentArr)))
         }
@@ -186,7 +190,7 @@ class AnthropicClient(
 
     companion object {
         private const val TAG = "AnthropicClient"
-        private const val MAX_TOKENS = 384
+        private const val MAX_TOKENS = 1024
     }
 }
 

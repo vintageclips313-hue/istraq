@@ -36,7 +36,7 @@ object AppContainer {
     private val sharedHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(28, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
@@ -74,19 +74,19 @@ object AppContainer {
             crashLogManager = CrashLogManager(appCtx).also {
                 it.installUncaughtExceptionHandler()
             }
+            val diagnosticLogger: (String) -> Unit = { entry ->
+                crashLogManager.recordDiagnosticLine(entry)
+            }
             lexiconRepository = ArabicLexiconRepositoryImpl(appCtx)
             arabicOcrEngine = ArabicOcrEngine(appCtx)
-            riddleRulesRepository = RiddleRulesRepository(appCtx)
+            riddleRulesRepository = RiddleRulesRepository(appCtx, onDiagnosticLog = diagnosticLogger)
             offlineSttChecker = OfflineArabicSttEngine(appCtx)
             val repo = PreferencesRepositoryImpl(appCtx)
             preferencesRepository = repo
 
-            val attemptLogger: (String) -> Unit = { entry ->
-                crashLogManager.recordModelAttempt(entry)
-            }
-            val geminiClient = GeminiClient(sharedHttpClient, onAttemptLog = attemptLogger)
-            val openAiClient = OpenAiCompatibleClient(sharedHttpClient, onAttemptLog = attemptLogger)
-            val anthropicClient = AnthropicClient(sharedHttpClient, onAttemptLog = attemptLogger)
+            val geminiClient = GeminiClient(sharedHttpClient, onAttemptLog = diagnosticLogger)
+            val openAiClient = OpenAiCompatibleClient(sharedHttpClient, onAttemptLog = diagnosticLogger)
+            val anthropicClient = AnthropicClient(sharedHttpClient, onAttemptLog = diagnosticLogger)
             val sttEngine = WhisperAndGeminiSttEngine(
                 whisperSttClient = WhisperSttClient(sharedHttpClient),
                 geminiClient = geminiClient,
@@ -101,6 +101,7 @@ object AppContainer {
                 lexiconLookup = { text, kind ->
                     lexiconRepository.queryForHint(spokenOrTopicText = text, constraintKind = kind)
                 },
+                onDiagnosticLog = diagnosticLogger,
                 nowMs = { SystemClock.elapsedRealtime() },
             )
 

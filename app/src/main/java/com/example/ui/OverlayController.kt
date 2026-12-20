@@ -770,7 +770,7 @@ class OverlayController(
         applyObsidianCardStyle(card, borderColor = 0xFF24242A.toInt())
 
         topicBadge?.apply {
-            text = "✦ $topic"
+            text = topic
             setTextColor(0xFFD4AF37.toInt())
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
@@ -824,7 +824,7 @@ class OverlayController(
         val accentColor = if (isError) 0xFFEF4444.toInt() else style.accentHex.toInt()
 
         topicBadge?.apply {
-            text = if (isError) "تنبيه" else "✦ ${style.topic}"
+            text = if (isError) "تنبيه" else style.topic
             setTextColor(accentColor)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()

@@ -612,7 +612,7 @@ private fun PrimaryControlBlock(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "✦ جاري الإجابة...",
+                        text = "جاري الإجابة...",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -854,7 +854,7 @@ private fun InlineImageAnalysisCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (result.isError) "تنبيه تحليل الصورة" else "✦ ${result.topic}",
+                    text = if (result.isError) "تنبيه تحليل الصورة" else result.topic,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                     color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )

@@ -80,6 +80,7 @@ class GeminiClient(
             askViaRest(
                 payload = payload,
                 promptText = promptText,
+                systemInstruction = config.systemInstruction,
                 apiKey = apiKey,
                 modelName = modelName,
                 useGoogleSearch = config.useGoogleSearch && !useCorrectionSchema,
@@ -91,6 +92,7 @@ class GeminiClient(
             askViaFirebase(
                 payload = payload,
                 promptText = promptText,
+                systemInstruction = config.systemInstruction,
                 modelName = modelName,
                 useGoogleSearch = config.useGoogleSearch && !useCorrectionSchema,
                 thinkingMode = config.thinkingMode,
@@ -138,14 +140,14 @@ class GeminiClient(
     }
 
     private fun resolveThinkingLevel(thinkingMode: ThinkingMode): ThinkingLevel = when (thinkingMode) {
-        ThinkingMode.AUTO_SMART -> ThinkingLevel.LOW
+        ThinkingMode.AUTO_SMART -> ThinkingLevel.MEDIUM
         ThinkingMode.FAST -> ThinkingLevel.LOW
         ThinkingMode.MEDIUM -> ThinkingLevel.MEDIUM
         ThinkingMode.HIGH -> ThinkingLevel.HIGH
     }
 
     private fun resolveThinkingLevelString(thinkingMode: ThinkingMode): String = when (thinkingMode) {
-        ThinkingMode.AUTO_SMART -> "low"
+        ThinkingMode.AUTO_SMART -> "medium"
         ThinkingMode.FAST -> "low"
         ThinkingMode.MEDIUM -> "medium"
         ThinkingMode.HIGH -> "high"
@@ -155,6 +157,7 @@ class GeminiClient(
         modelName: String,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
+        systemInstruction: String,
         schema: Schema,
     ): GenerativeModel {
         val level = resolveThinkingLevel(thinkingMode)
@@ -168,16 +171,21 @@ class GeminiClient(
                 thinkingLevel = level
             }
         }
+        val sysContent = systemInstruction.trim().takeIf { it.isNotEmpty() }?.let { sys ->
+            content(role = "system") { text(sys) }
+        }
         return if (useGoogleSearch) {
             Firebase.ai.generativeModel(
                 modelName = modelName,
                 generationConfig = config,
                 tools = listOf(Tool.googleSearch()),
+                systemInstruction = sysContent,
             )
         } else {
             Firebase.ai.generativeModel(
                 modelName = modelName,
                 generationConfig = config,
+                systemInstruction = sysContent,
             )
         }
     }
@@ -193,6 +201,7 @@ class GeminiClient(
     private suspend fun askViaFirebase(
         payload: QueryPayload,
         promptText: String,
+        systemInstruction: String,
         modelName: String,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
@@ -213,37 +222,65 @@ class GeminiClient(
         val attemptTrail = mutableListOf<String>()
         var lastError: Throwable? = null
         var lastModel = modelName
+        var searchDisabledAfterUnsupported = false
 
         for ((idx, candidateModel) in models.withIndex()) {
             currentCoroutineContext().ensureActive()
             lastModel = candidateModel
-            val useSearchHere = idx == 0 && useGoogleSearch
-            val thinkingHere = if (idx > 0 && thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+            var useSearchHere = useGoogleSearch && !searchDisabledAfterUnsupported
             val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
             val attemptStart = SystemClock.elapsedRealtime()
-            val model = buildFirebaseModel(candidateModel, useSearchHere, thinkingHere, schema)
             var lastEmitted = ""
 
             try {
-                val rawJson = withTimeout(timeoutMs) {
-                    val buffer = StringBuilder()
-                    model.generateContentStream(inputContent).collect { chunk ->
-                        val delta = chunk.text
-                        if (!delta.isNullOrEmpty()) {
-                            buffer.append(delta)
-                            if (onPartialText != null) {
-                                val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
-                                if (partial.isNotEmpty() && partial != lastEmitted) {
-                                    lastEmitted = partial
-                                    onPartialText(partial)
+                val rawJson = try {
+                    val model = buildFirebaseModel(candidateModel, useSearchHere, thinkingMode, systemInstruction, schema)
+                    withTimeout(timeoutMs) {
+                        val buffer = StringBuilder()
+                        model.generateContentStream(inputContent).collect { chunk ->
+                            val delta = chunk.text
+                            if (!delta.isNullOrEmpty()) {
+                                buffer.append(delta)
+                                if (onPartialText != null) {
+                                    val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
+                                    if (partial.isNotEmpty() && partial != lastEmitted) {
+                                        lastEmitted = partial
+                                        onPartialText(partial)
+                                    }
                                 }
                             }
                         }
+                        buffer.toString()
                     }
-                    buffer.toString()
+                } catch (e: Exception) {
+                    if (useSearchHere && isSearchToolOnlyFailure(e)) {
+                        searchDisabledAfterUnsupported = true
+                        useSearchHere = false
+                        attemptTrail.add("$candidateModel -> NO_SEARCH_RETRY")
+                        val fallbackNoSearchModel = buildFirebaseModel(candidateModel, false, thinkingMode, systemInstruction, schema)
+                        withTimeout(timeoutMs) {
+                            val buffer = StringBuilder()
+                            fallbackNoSearchModel.generateContentStream(inputContent).collect { chunk ->
+                                val delta = chunk.text
+                                if (!delta.isNullOrEmpty()) {
+                                    buffer.append(delta)
+                                    if (onPartialText != null) {
+                                        val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
+                                        if (partial.isNotEmpty() && partial != lastEmitted) {
+                                            lastEmitted = partial
+                                            onPartialText(partial)
+                                        }
+                                    }
+                                }
+                            }
+                            buffer.toString()
+                        }
+                    } else {
+                        throw e
+                    }
                 }
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
-                attemptTrail.add("$candidateModel -> OK (${attemptMs} ms)")
+                attemptTrail.add("$candidateModel -> OK (${attemptMs} ms, search=$useSearchHere, think=${thinkingMode.name})")
                 logAttempts(attemptTrail)
                 val totalElapsed = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs)
                 return AiResponseParser.toVoiceQueryResult(rawJson, totalElapsed, modelUsed = candidateModel)
@@ -257,9 +294,8 @@ class GeminiClient(
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 lastError = t
                 val transient = t is Exception && isTransientAiFailure(t)
-                val searchOnlyErr = useSearchHere && t is Exception && isSearchToolOnlyFailure(t)
                 attemptTrail.add("$candidateModel -> ${t::class.java.simpleName} (${attemptMs} ms)")
-                if (!transient && !searchOnlyErr) {
+                if (!transient) {
                     break
                 }
             }
@@ -298,6 +334,7 @@ class GeminiClient(
     private suspend fun askViaRest(
         payload: QueryPayload,
         promptText: String,
+        systemInstruction: String,
         apiKey: String,
         modelName: String,
         useGoogleSearch: Boolean,
@@ -309,30 +346,48 @@ class GeminiClient(
         val attemptTrail = mutableListOf<String>()
         var lastThrown: Throwable? = null
         var lastOutcome: RestOutcome? = null
+        var searchDisabledAfterUnsupported = false
 
-        // Each model in the chain is attempted at most ONCE (no repeated retries on 429/502/503/504).
+        // Each model in the chain is attempted cleanly while preserving thinkingMode and Search.
         for ((idx, candidateModel) in models.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val includeSearch = idx == 0 && useGoogleSearch
-            val thinkingHere = if (idx > 0 && thinkingMode == ThinkingMode.AUTO_SMART) ThinkingMode.FAST else thinkingMode
+            var includeSearch = useGoogleSearch && !searchDisabledAfterUnsupported
             val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
             val attemptStart = SystemClock.elapsedRealtime()
 
             try {
-                val response = withTimeout(timeoutMs) {
+                var response = withTimeout(timeoutMs) {
                     executeRestStreamCall(
                         payload = payload,
                         promptText = promptText,
+                        systemInstruction = systemInstruction,
                         apiKey = apiKey,
                         modelName = candidateModel,
                         includeSearchTool = includeSearch,
-                        thinkingMode = thinkingHere,
+                        thinkingMode = thinkingMode,
                         onPartialText = onPartialText,
                     )
                 }
+                if (!response.isSuccess && includeSearch && isSearchToolOnlyHttpFailure(response.code, response.body)) {
+                    searchDisabledAfterUnsupported = true
+                    includeSearch = false
+                    attemptTrail.add("$candidateModel -> NO_SEARCH_RETRY")
+                    response = withTimeout(timeoutMs) {
+                        executeRestStreamCall(
+                            payload = payload,
+                            promptText = promptText,
+                            systemInstruction = systemInstruction,
+                            apiKey = apiKey,
+                            modelName = candidateModel,
+                            includeSearchTool = false,
+                            thinkingMode = thinkingMode,
+                            onPartialText = onPartialText,
+                        )
+                    }
+                }
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (response.isSuccess) {
-                    attemptTrail.add("$candidateModel -> OK (${attemptMs} ms)")
+                    attemptTrail.add("$candidateModel -> OK (${attemptMs} ms, search=$includeSearch, think=${thinkingMode.name})")
                     logAttempts(attemptTrail)
                     return mapRestOutcome(
                         outcome = response,
@@ -344,11 +399,7 @@ class GeminiClient(
                 attemptTrail.add("$candidateModel -> HTTP ${response.code} (${attemptMs} ms)")
                 lastOutcome = response
 
-                // Only continue to next fallback model on transient codes (429/502/503/504)
-                // or a search-tool unsupported 400 on the first model.
-                val shouldFallback = response.code in TRANSIENT_HTTP_CODES ||
-                    (includeSearch && isSearchToolOnlyHttpFailure(response.code, response.body))
-                if (!shouldFallback) break
+                if (response.code !in TRANSIENT_HTTP_CODES) break
             } catch (ce: CancellationException) {
                 if (ce !is TimeoutCancellationException) throw ce
                 currentCoroutineContext().ensureActive()
@@ -383,6 +434,7 @@ class GeminiClient(
     private fun executeRestStreamCall(
         payload: QueryPayload,
         promptText: String,
+        systemInstruction: String,
         apiKey: String,
         modelName: String,
         includeSearchTool: Boolean,
@@ -412,6 +464,13 @@ class GeminiClient(
         parts.put(JSONObject().put("text", promptText))
 
         val body = JSONObject().apply {
+            val sysTrimmed = systemInstruction.trim()
+            if (sysTrimmed.isNotEmpty()) {
+                put(
+                    "system_instruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysTrimmed)))
+                )
+            }
             put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             if (includeSearchTool) {
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
@@ -596,9 +655,9 @@ class GeminiClient(
     companion object {
         private const val TAG = "GeminiClient"
         private const val STABLE_FAST_BACKUP_MODEL = "gemini-3.8-flash"
-        private const val PRIMARY_TIMEOUT_MS = 12_000L
-        private const val FALLBACK_TIMEOUT_MS = 14_000L
-        private const val MAX_OUTPUT_TOKENS = 384
+        private const val PRIMARY_TIMEOUT_MS = 18_000L
+        private const val FALLBACK_TIMEOUT_MS = 20_000L
+        private const val MAX_OUTPUT_TOKENS = 1536
         private val TRANSIENT_HTTP_CODES = setOf(429, 502, 503, 504)
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|502|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403|404)\\b")

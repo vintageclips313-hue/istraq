@@ -367,7 +367,7 @@ class IstraqDomainTest {
         var geminiCalls = 0
         var openAiCalls = 0
         var anthropicCalls = 0
-        var lastOpenAiPrompt = ""
+        var lastOpenAiSystemInstruction = ""
 
         var streamedPartials = mutableListOf<String>()
         val fakeGemini = object : AiProviderClient {
@@ -418,7 +418,7 @@ class IstraqDomainTest {
                 onPartialText: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 openAiCalls++
-                lastOpenAiPrompt = promptText
+                lastOpenAiSystemInstruction = config.systemInstruction
                 return VoiceQueryResult(
                     answer = "الذهب",
                     topic = "عام",
@@ -497,7 +497,7 @@ class IstraqDomainTest {
         )
         assertEquals(1, openAiCalls)
         assertEquals("الذهب", openAiRes.answer)
-        assertTrue(lastOpenAiPrompt.contains("الذهب: معدن أصفر نفيس"))
+        assertTrue(lastOpenAiSystemInstruction.contains("الذهب: معدن أصفر نفيس"))
         assertTrue(openAiRes.alternatives.contains("الفضة"))
         assertFalse(openAiRes.alternatives.contains("الذهب"))
         assertTrue(openAiRes.elapsedMs in 0L..ElapsedTimeFormatter.MAX_VALID_ELAPSED_MS)
@@ -908,7 +908,7 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `riddle rule matcher emits only matched name and explanation at start and ignores global rules and examples`() = runTest {
+    fun `riddle rule matcher supports flexible matching, global rules, catalog fallback, and systemInstruction injection`() = runTest {
         val sampleJson = """
             {
               "app": "مضمار",
@@ -917,6 +917,7 @@ class IstraqDomainTest {
                 "length_hint": "الرقم المرافق للسؤال يمثل عدد الحروف.",
                 "number_agreement": "المفرد يقابله مفرد والجمع يقابله جمع.",
                 "dialect_rule": "عند ذكر لهجة يُبحث عن الكلمة وفق نطقها في تلك اللهجة.",
+                "synonym_fallback": "إذا لم يُعثر على مرادف مباشر يقبل المعنى الأقرب.",
                 "rare_lexicon_rule": "عند وجود لفظ معجمي نادر يُرجع إلى المعاجم اللغوية.",
                 "phonetic_shifts": {
                   "العراقي": "القاف ← كاف أو جيم حسب السؤال"
@@ -937,6 +938,24 @@ class IstraqDomainTest {
                   "example": { "question": "أصفر رنان", "answer": ["الذهب"] }
                 },
                 {
+                  "id": "naqis_harfayn",
+                  "name": "ناقص حرفين",
+                  "answer_count": 1,
+                  "rule": "أكمل الحرفين الناقصين لتكوين الكلمة الصحيحة."
+                },
+                {
+                  "id": "muadala",
+                  "name": "معادلة",
+                  "answer_count": 1,
+                  "rule": "ادمج المرادفات لتكوين كلمة واحدة."
+                },
+                {
+                  "id": "bahr_harb",
+                  "name": "بحر حرب",
+                  "answer_count": 2,
+                  "rule": "كلمتان مقلوبتان من نفس الحروف."
+                },
+                {
                   "type": "عكس الحرف",
                   "description": "اقلب ترتيب الحروف للحصول على الكلمة المطلوبة."
                 }
@@ -948,81 +967,128 @@ class IstraqDomainTest {
         val pack = matcher.parseJson(sampleJson)
         assertTrue(pack != null)
         assertNull(matcher.parseJson("{broken json"))
-        assertEquals("", matcher.buildCompactHint(null, "مرايا"))
-        assertEquals("", matcher.buildCompactHint(pack, "ما عاصمة فرنسا؟"))
 
-        val hint = matcher.buildCompactHint(pack, "مرايا مبهم 5 باللهجة العراقي")
-        assertTrue(hint.startsWith("طبّق هذه القاعدة حرفياً"))
-        assertTrue(hint.contains("نوع السؤال: مرايا مبهم"))
-        assertTrue(hint.contains("الشرح: قواعد مرايا لكن الكلمتين تشيران إلى مسمى واحد محدد."))
-        assertFalse(hint.contains("الذهب"))
-        assertFalse(hint.contains("الرقم المرافق للسؤال"))
-        assertFalse(hint.contains("المفرد يقابله مفرد"))
-        assertFalse(hint.contains("العراقي"))
-        assertFalse(hint.contains("global_rules"))
-        assertFalse(hint.contains("عدد="))
+        // Null pack returns load_failed
+        val failedMatch = matcher.buildMatchResult(null, "مرايا")
+        assertEquals(com.example.domain.model.RiddleMatchResult.STATUS_LOAD_FAILED, failedMatch.status)
+        assertEquals("", failedMatch.hint)
 
-        // Supports type + description alias fields too
-        val aliasHint = matcher.buildCompactHint(pack, "عكس الحرف لـ باب")
-        assertTrue(aliasHint.contains("نوع السؤال: عكس الحرف"))
-        assertTrue(aliasHint.contains("الشرح: اقلب ترتيب الحروف للحصول على الكلمة المطلوبة."))
+        // Exact longest-name match includes header, rule, answer_count, example, and applicable global rules
+        val matched = matcher.buildMatchResult(pack, "مرايا مبهم 5 باللهجة العراقي")
+        assertEquals(com.example.domain.model.RiddleMatchResult.STATUS_MATCHED, matched.status)
+        assertEquals("مرايا مبهم", matched.matchedTypeName)
+        assertTrue(matched.hint.startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+        assertTrue(matched.hint.contains("نوع السؤال: مرايا مبهم"))
+        assertTrue(matched.hint.contains("عدد الإجابات: 1"))
+        assertTrue(matched.hint.contains("القاعدة: قواعد مرايا لكن الكلمتين تشيران إلى مسمى واحد محدد."))
+        assertTrue(matched.hint.contains("مثال: أصفر رنان => الذهب"))
+        assertTrue(matched.hint.contains("الرقم المرافق للسؤال"))
+        assertTrue(matched.hint.contains("المفرد يقابله مفرد"))
+        assertTrue(matched.hint.contains("القاف ← كاف أو جيم"))
+        assertTrue(matched.hint.contains("إذا لم يُعثر على مرادف مباشر"))
 
+        // Flexible pattern matching: dashed blanks, equation '+', reversal cue, and alias fields
+        assertEquals("ناقص حرفين", matcher.buildMatchResult(pack, "--س -ا-ل").matchedTypeName)
+        assertEquals("معادلة", matcher.buildMatchResult(pack, "أصل 2 + أداة 3").matchedTypeName)
+        assertEquals("بحر حرب", matcher.buildMatchResult(pack, "أعطني مقلوب الكلمة").matchedTypeName)
+        val aliasMatch = matcher.buildMatchResult(pack, "عكس الحرف لـ باب")
+        assertEquals("عكس الحرف", aliasMatch.matchedTypeName)
+        assertTrue(aliasMatch.hint.contains("اقلب ترتيب الحروف"))
+
+        // Non-matching query MUST fall back to compact catalog + global rules (never silently dropped)
+        val fallback = matcher.buildMatchResult(pack, "ما عاصمة فرنسا؟")
+        assertEquals(com.example.domain.model.RiddleMatchResult.STATUS_FALLBACK_CATALOG, fallback.status)
+        assertEquals("catalog_fallback", fallback.matchedTypeName)
+        assertTrue(fallback.hint.startsWith(MatchRiddleRuleUseCase.MANDATORY_FALLBACK_HEADER))
+        assertTrue(fallback.hint.contains("قواعد عامة:"))
+        assertTrue(fallback.hint.contains("مرايا مبهم"))
+        assertTrue(fallback.hint.contains("معادلة"))
+        assertTrue(fallback.hint.contains("الرقم المرافق للسؤال"))
+
+        // Verify REAL GatewayRouter builds systemInstruction with rule FIRST only when enabled, and emits diagnostics
         var providerCalls = 0
-        var lastContextHint = ""
+        var capturedConfig: AiRequestConfig? = null
+        val diagLogs = mutableListOf<String>()
         val fakeRiddleProvider = object : RiddleRulesProvider {
-            override fun buildCompactHint(queryText: String): String {
+            override fun buildCompactHint(queryText: String): String = matchWithDiagnostics(queryText).hint
+            override fun matchWithDiagnostics(queryText: String): com.example.domain.model.RiddleMatchResult {
                 providerCalls++
-                return matcher.buildCompactHint(pack, queryText)
+                return matcher.buildMatchResult(pack, queryText)
             }
         }
-        val fakeGateway = object : VoiceAssistantGateway {
-            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
-                VoiceQueryResult("الذهب", "عام", elapsedMs = 10L, isError = false)
-            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
-                lastContextHint = contextHint
-                return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 10L, isError = false)
+        val fakeClient = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
+            ): VoiceQueryResult {
+                capturedConfig = config
+                return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 25L, isError = false, modelUsed = "gemini-test")
             }
-            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
-                lastContextHint = contextHint
-                return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 10L, isError = false)
-            }
-            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
-                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
-            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
-                Result.success(emptyList<String>())
-            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
-                Result.success("ok")
-        }
 
-        // Disabled by default: never called, no rule injected
-        val fakePrefsOff = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = false))
-        val ucOff = ProcessVoiceQuestionUseCase(
-            preferencesRepository = fakePrefsOff,
-            voiceAssistantGateway = fakeGateway,
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+        }
+        val fakeStt = object : SpeechToTextEngine {
+            override suspend fun transcribe(audioBytes: ByteArray, config: AiRequestConfig, vocabularyHint: String) =
+                Result.success("")
+        }
+        val realRouter = GatewayRouter(
+            geminiClient = fakeClient,
+            openAiClient = fakeClient,
+            anthropicClient = fakeClient,
+            sttEngine = fakeStt,
+            letterValidator = ArabicLetterValidator(),
+            onDiagnosticLog = { diagLogs.add(it) },
+        )
+
+        // Disabled by default: provider never called, systemInstruction completely clean
+        val prefs = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = false, useGoogleSearch = true))
+        val uc = ProcessVoiceQuestionUseCase(
+            preferencesRepository = prefs,
+            voiceAssistantGateway = realRouter,
             sessionContextUseCase = ManageSessionContextUseCase(),
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
             riddleRulesProvider = fakeRiddleProvider,
         )
-        ucOff.processSpokenText("مرايا مبهم أصفر رنان")
+        uc.processSpokenText("مرايا مبهم أصفر رنان")
         assertEquals(0, providerCalls)
-        assertFalse(lastContextHint.contains("مرايا مبهم"))
+        val sysOff = capturedConfig?.systemInstruction.orEmpty()
+        assertFalse(sysOff.contains("وضع الألغاز مُفعّل"))
+        assertFalse(sysOff.contains("مرايا مبهم"))
+        assertTrue(diagLogs.last().contains("riddles=false"))
+        assertTrue(diagLogs.last().contains("match=disabled"))
+        assertTrue(diagLogs.last().contains("model=gemini-test"))
+        assertTrue(diagLogs.last().contains("search=on"))
+        assertTrue(diagLogs.last().contains("thinking=AUTO_SMART"))
 
-        // Enabled explicitly: called once and strict rule placed at the very start
-        fakePrefsOff.setRiddlesModeEnabled(true)
-        ucOff.processSpokenText("مرايا مبهم أصفر رنان")
+        // Enabled explicitly: rule placed at the VERY START of systemInstruction sent to the model
+        prefs.setRiddlesModeEnabled(true)
+        uc.processSpokenText("مرايا مبهم أصفر رنان")
         assertEquals(1, providerCalls)
-        assertTrue(lastContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
-        assertTrue(lastContextHint.contains("نوع السؤال: مرايا مبهم"))
-        assertFalse(lastContextHint.contains("الرقم المرافق للسؤال"))
+        val sysOn = capturedConfig?.systemInstruction.orEmpty()
+        assertTrue(sysOn.startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+        assertTrue(sysOn.contains("نوع السؤال: مرايا مبهم"))
+        assertTrue(sysOn.contains("عدد الإجابات: 1"))
+        assertTrue(diagLogs.last().contains("riddles=true"))
+        assertTrue(diagLogs.last().contains("match=مرايا مبهم"))
     }
 
     @Test
-    fun `discussion mode sends image with note and follow-up keeps previous answer image and strict formatting`() = runTest {
+    fun `discussion mode sends image with note and follow-up keeps previous answer image riddle rule and strict formatting`() = runTest {
         val sampleJson = """
             {
+              "global_rules": {
+                "number_agreement": "المفرد يقابله مفرد والجمع يقابله جمع."
+              },
               "question_types": [
                 {
+                  "id": "maraya_mubham",
                   "name": "مرايا مبهم",
+                  "answer_count": 1,
                   "rule": "كلمتان تشيران لمسمى واحد."
                 }
               ]
@@ -1031,45 +1097,60 @@ class IstraqDomainTest {
         val matcher = MatchRiddleRuleUseCase()
         val pack = matcher.parseJson(sampleJson)
         val riddleProvider = object : RiddleRulesProvider {
-            override fun buildCompactHint(queryText: String): String = matcher.buildCompactHint(pack, queryText)
+            override fun buildCompactHint(queryText: String): String = matchWithDiagnostics(queryText).hint
+            override fun matchWithDiagnostics(queryText: String) = matcher.buildMatchResult(pack, queryText)
         }
 
-        var usedImageCall = false
-        var usedTextCall = false
+        var usedImagePayload = false
+        var usedTextPayload = false
         var capturedImageBytes: ByteArray? = null
-        var capturedContextHint = ""
+        var capturedSystemInstruction = ""
+        val diagLogs = mutableListOf<String>()
 
-        val fakeGateway = object : VoiceAssistantGateway {
-            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
-                VoiceQueryResult("", "عام", elapsedMs = 10L, isError = true)
-
-            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
-                usedTextCall = true
-                capturedContextHint = contextHint
-                return VoiceQueryResult("جواب1 / جواب2", "عام", heard = spokenText, elapsedMs = 12L, isError = false)
+        val fakeClient = object : AiProviderClient {
+            override suspend fun generate(
+                payload: QueryPayload,
+                promptText: String,
+                config: AiRequestConfig,
+                startMs: Long,
+                useCorrectionSchema: Boolean,
+                onPartialText: ((String) -> Unit)?,
+            ): VoiceQueryResult {
+                capturedSystemInstruction = config.systemInstruction
+                return when (payload) {
+                    is QueryPayload.Image -> {
+                        usedImagePayload = true
+                        capturedImageBytes = payload.bytes
+                        VoiceQueryResult("أحمد / خالد ٣", "مرايا مبهم", heard = "مرايا مبهم أصفر رنان", elapsedMs = 15L, isError = false, modelUsed = "gemini-vision")
+                    }
+                    is QueryPayload.Text -> {
+                        usedTextPayload = true
+                        VoiceQueryResult("جواب1 / جواب2", "عام", heard = payload.spokenText, elapsedMs = 12L, isError = false, modelUsed = "gemini-text")
+                    }
+                    is QueryPayload.Audio -> VoiceQueryResult("", "عام", elapsedMs = 10L, isError = true)
+                }
             }
 
-            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
-                usedImageCall = true
-                capturedImageBytes = imageBytes
-                capturedContextHint = contextHint
-                return VoiceQueryResult("أحمد / خالد ٣", "مرايا مبهم", heard = "مرايا مبهم أصفر رنان", elapsedMs = 15L, isError = false)
-            }
-
-            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
-                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
-
-            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+            override suspend fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
                 Result.success(emptyList<String>())
-
-            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
-                Result.success("ok")
         }
+        val fakeStt = object : SpeechToTextEngine {
+            override suspend fun transcribe(audioBytes: ByteArray, config: AiRequestConfig, vocabularyHint: String) =
+                Result.success("")
+        }
+        val realRouter = GatewayRouter(
+            geminiClient = fakeClient,
+            openAiClient = fakeClient,
+            anthropicClient = fakeClient,
+            sttEngine = fakeStt,
+            letterValidator = ArabicLetterValidator(),
+            onDiagnosticLog = { diagLogs.add(it) },
+        )
 
         val prefs = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = true))
         val uc = ProcessVoiceQuestionUseCase(
             preferencesRepository = prefs,
-            voiceAssistantGateway = fakeGateway,
+            voiceAssistantGateway = realRouter,
             sessionContextUseCase = ManageSessionContextUseCase(),
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
             riddleRulesProvider = riddleProvider,
@@ -1077,14 +1158,14 @@ class IstraqDomainTest {
 
         val imgBytes = byteArrayOf(1, 2, 3, 4)
         uc.processImage(imageBytes = imgBytes, discussionNote = "مرايا مبهم الحرف الثالث ه")
-        assertTrue(usedImageCall)
+        assertTrue(usedImagePayload)
         assertEquals(4, capturedImageBytes?.size)
-        assertTrue(capturedContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
-        assertTrue(capturedContextHint.contains("نوع السؤال: مرايا مبهم"))
-        assertTrue(capturedContextHint.contains("الحرف الثالث ه"))
+        assertTrue(capturedSystemInstruction.startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+        assertTrue(capturedSystemInstruction.contains("نوع السؤال: مرايا مبهم"))
+        assertTrue(capturedSystemInstruction.contains("الحرف الثالث ه"))
 
-        // Follow-up discussion with image keeps image + previous question + previous answer + note + formatting
-        usedImageCall = false
+        // Follow-up discussion with image keeps image + previous question + previous answer + note + riddle rule + formatting
+        usedImagePayload = false
         capturedImageBytes = null
         val discussedWithImage = uc.discussAnswer(
             previousQuestion = "مرايا مبهم أصفر رنان",
@@ -1092,25 +1173,28 @@ class IstraqDomainTest {
             discussionNote = "المقصود جمع ومعدن ثمين",
             imageBytes = imgBytes,
         )
-        assertTrue(usedImageCall)
+        assertTrue(usedImagePayload)
         assertEquals(4, capturedImageBytes?.size)
-        assertTrue(capturedContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
-        assertTrue(capturedContextHint.contains("السؤال السابق: مرايا مبهم أصفر رنان"))
-        assertTrue(capturedContextHint.contains("الإجابة السابقة: نحاس"))
-        assertTrue(capturedContextHint.contains("المقصود جمع ومعدن ثمين"))
+        assertTrue(capturedSystemInstruction.startsWith(MatchRiddleRuleUseCase.MANDATORY_HEADER))
+        assertTrue(capturedSystemInstruction.contains("السؤال السابق: مرايا مبهم أصفر رنان"))
+        assertTrue(capturedSystemInstruction.contains("الإجابة السابقة: نحاس"))
+        assertTrue(capturedSystemInstruction.contains("المقصود جمع ومعدن ثمين"))
         assertEquals("أحمد، خالد 3", discussedWithImage.answer)
+        assertTrue(diagLogs.last().contains("riddles=true"))
+        assertTrue(diagLogs.last().contains("match=مرايا مبهم"))
 
-        // Follow-up discussion without image falls back cleanly to text endpoint
-        usedTextCall = false
+        // Follow-up discussion without image falls back cleanly to text endpoint and preserves catalog fallback
+        usedTextPayload = false
         val discussedTextOnly = uc.discussAnswer(
             previousQuestion = "سؤال سريع",
             previousAnswer = "قديم",
             discussionNote = "عدّل للجمع",
             imageBytes = null,
         )
-        assertTrue(usedTextCall)
-        assertTrue(capturedContextHint.contains("الإجابة السابقة: قديم"))
-        assertTrue(capturedContextHint.contains("عدّل للجمع"))
+        assertTrue(usedTextPayload)
+        assertTrue(capturedSystemInstruction.startsWith(MatchRiddleRuleUseCase.MANDATORY_FALLBACK_HEADER))
+        assertTrue(capturedSystemInstruction.contains("الإجابة السابقة: قديم"))
+        assertTrue(capturedSystemInstruction.contains("عدّل للجمع"))
         assertEquals("جواب1، جواب2", discussedTextOnly.answer)
     }
 
