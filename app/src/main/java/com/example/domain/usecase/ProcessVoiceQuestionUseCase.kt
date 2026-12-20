@@ -71,6 +71,7 @@ class ProcessVoiceQuestionUseCase(
 
     suspend fun processImage(
         imageBytes: ByteArray,
+        discussionNote: String = "",
         onPartialAnswer: ((String) -> Unit)? = null,
     ): VoiceQueryResult {
         if (imageBytes.isEmpty()) {
@@ -82,11 +83,13 @@ class ProcessVoiceQuestionUseCase(
             )
         }
 
+        val cleanNote = discussionNote.trim()
         val initialSnapshot = preferencesRepository.currentSnapshot()
         var extractedOcrText = ""
         if (initialSnapshot.useLocalOcrForImages && ocrTextExtractor != null && ocrTextExtractor.isReady()) {
             extractedOcrText = ocrTextExtractor.extractArabicText(imageBytes).getOrNull()?.trim().orEmpty()
-            if (extractedOcrText.length >= 4) {
+            // Fast OCR-only shortcut only when the user did not attach extra image discussion context
+            if (cleanNote.isEmpty() && extractedOcrText.length >= 4) {
                 val (contextHint, config) = buildContextAndConfig(spokenHintText = extractedOcrText)
                 val ocrResult = voiceAssistantGateway.askFromText(
                     spokenText = extractedOcrText,
@@ -104,7 +107,13 @@ class ProcessVoiceQuestionUseCase(
             }
         }
 
-        val (contextHint, config) = buildContextAndConfig()
+        val hintForRules = listOf(extractedOcrText, cleanNote)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val (contextHint, config) = buildContextAndConfig(
+            spokenHintText = hintForRules,
+            discussionNote = cleanNote,
+        )
         val rawResult = voiceAssistantGateway.askFromImage(
             imageBytes = imageBytes,
             contextHint = contextHint,
@@ -112,6 +121,54 @@ class ProcessVoiceQuestionUseCase(
             onPartialAnswer = onPartialAnswer,
         )
         val preservedHeard = rawResult.heard.ifBlank { extractedOcrText }
+        return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
+    }
+
+    suspend fun discussAnswer(
+        previousQuestion: String,
+        previousAnswer: String,
+        discussionNote: String,
+        imageBytes: ByteArray? = null,
+        onPartialAnswer: ((String) -> Unit)? = null,
+    ): VoiceQueryResult {
+        val cleanNote = discussionNote.trim()
+        if (cleanNote.isEmpty()) {
+            return VoiceQueryResult(
+                answer = "أضف معلومة أو توضيحاً قبل الإرسال",
+                topic = "تنبيه",
+                heard = previousQuestion.trim(),
+                elapsedMs = 0L,
+                isError = true,
+            )
+        }
+
+        val cleanQuestion = previousQuestion.trim()
+        val cleanPreviousAnswer = previousAnswer.trim()
+        val hintForRules = listOf(cleanQuestion, cleanNote)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val (contextHint, config) = buildContextAndConfig(
+            spokenHintText = hintForRules,
+            discussionNote = cleanNote,
+            previousQuestion = cleanQuestion,
+            previousAnswer = cleanPreviousAnswer,
+        )
+        val rawResult = if (imageBytes != null && imageBytes.isNotEmpty()) {
+            voiceAssistantGateway.askFromImage(
+                imageBytes = imageBytes,
+                contextHint = contextHint,
+                config = config,
+                onPartialAnswer = onPartialAnswer,
+            )
+        } else {
+            voiceAssistantGateway.askFromText(
+                spokenText = cleanQuestion.ifBlank { cleanNote },
+                contextHint = contextHint,
+                config = config,
+                onPartialAnswer = onPartialAnswer,
+            )
+        }
+        val preservedHeard = rawResult.heard.ifBlank { cleanQuestion }
         return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
     }
 
@@ -241,15 +298,13 @@ class ProcessVoiceQuestionUseCase(
         )
     }
 
-    private fun buildContextAndConfig(spokenHintText: String = ""): Pair<String, AiRequestConfig> {
+    private fun buildContextAndConfig(
+        spokenHintText: String = "",
+        discussionNote: String = "",
+        previousQuestion: String = "",
+        previousAnswer: String = "",
+    ): Pair<String, AiRequestConfig> {
         val snapshot = preferencesRepository.currentSnapshot()
-        val baseContextHint = sessionContextUseCase.buildContextHint(
-            manualTopic = snapshot.manualTopic,
-            learnedTopics = snapshot.learnedTopics,
-            learnedExamples = snapshot.learnedExamples,
-            guidePackName = snapshot.activeGuidePackLabel,
-            guideInstruction = snapshot.importedGuideInstruction,
-        )
         val riddleHint = if (snapshot.riddlesModeEnabled && riddleRulesProvider != null) {
             val queryForRiddle = spokenHintText.ifBlank {
                 if (snapshot.manualTopic != PreferencesSnapshot.MODE_AUTO) snapshot.manualTopic else ""
@@ -258,9 +313,31 @@ class ProcessVoiceQuestionUseCase(
         } else {
             ""
         }
-        val contextHint = listOf(baseContextHint, riddleHint)
+        val cleanNote = discussionNote.trim()
+        val cleanPrevQ = previousQuestion.trim()
+        val cleanPrevA = previousAnswer.trim()
+        val discussionBlock = when {
+            cleanPrevQ.isNotBlank() || cleanPrevA.isNotBlank() -> buildString {
+                appendLine("[مناقشة وتعديل الإجابة السابقة]")
+                if (cleanPrevQ.isNotBlank()) appendLine("السؤال السابق: $cleanPrevQ")
+                if (cleanPrevA.isNotBlank()) appendLine("الإجابة السابقة: $cleanPrevA")
+                if (cleanNote.isNotBlank()) appendLine("معلومة/تصحيح المستخدم: $cleanNote")
+                append("أعد الإجابة المعدّلة فقط: أقصر جواب مباشر، فاصلة واحدة (، ) بين الإجابات، وأرقام إنجليزية (0-9) فقط.")
+            }
+            cleanNote.isNotBlank() -> "معلومة إضافية للسؤال (استخدمها كسياق مباشر قبل الإجابة): $cleanNote"
+            else -> ""
+        }
+        val baseContextHint = sessionContextUseCase.buildContextHint(
+            manualTopic = snapshot.manualTopic,
+            learnedTopics = snapshot.learnedTopics,
+            learnedExamples = snapshot.learnedExamples,
+            guidePackName = snapshot.activeGuidePackLabel,
+            guideInstruction = snapshot.importedGuideInstruction,
+        )
+        // Strict order: matched riddle rule first, then discussion context, then general session context
+        val contextHint = listOf(riddleHint, discussionBlock, baseContextHint)
             .filter { it.isNotBlank() }
-            .joinToString("\n")
+            .joinToString("\n\n")
         val vocabHint = sessionContextUseCase.buildVocabularyHint(
             learnedTopics = snapshot.learnedTopics,
             learnedExamples = snapshot.learnedExamples,

@@ -82,6 +82,15 @@ import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.usecase.ManageSessionContextUseCase
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +105,9 @@ fun IstraqDashboardScreen(
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
     onAnalyzeImageClick: () -> Unit,
+    onSubmitPendingImage: (String) -> Unit,
+    onCancelPendingImage: () -> Unit,
+    onDiscussImageResult: (String) -> Unit,
     onDismissImageAnalysisResult: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -269,6 +281,9 @@ fun IstraqDashboardScreen(
                             onStartFloatingClick = onStartFloatingClick,
                             onStopFloatingClick = onStopFloatingClick,
                             onAnalyzeImageClick = onAnalyzeImageClick,
+                            onSubmitPendingImage = onSubmitPendingImage,
+                            onCancelPendingImage = onCancelPendingImage,
+                            onDiscussImageResult = onDiscussImageResult,
                             onDismissImageResult = onDismissImageAnalysisResult,
                             onCopyText = { text ->
                                 onCopyText(text)
@@ -444,6 +459,9 @@ private fun PrimaryControlBlock(
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
     onAnalyzeImageClick: () -> Unit,
+    onSubmitPendingImage: (String) -> Unit,
+    onCancelPendingImage: () -> Unit,
+    onDiscussImageResult: (String) -> Unit,
     onDismissImageResult: () -> Unit,
     onCopyText: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
@@ -565,6 +583,49 @@ private fun PrimaryControlBlock(
         }
 
         AnimatedVisibility(
+            visible = uiState.hasPendingImage,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            PendingImageNoteCard(
+                imageBytes = uiState.pendingImageBytes,
+                onSend = onSubmitPendingImage,
+                onCancel = onCancelPendingImage,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isAnalyzingImage && uiState.imageAnalysisResult == null && uiState.streamingImageAnswer.isNotBlank(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("streaming_image_preview_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "✦ جاري الإجابة...",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = uiState.streamingImageAnswer,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
             visible = uiState.imageAnalysisResult != null,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
@@ -572,6 +633,8 @@ private fun PrimaryControlBlock(
             uiState.imageAnalysisResult?.let { result ->
                 InlineImageAnalysisCard(
                     result = result,
+                    isUpdating = uiState.isAnalyzingImage,
+                    streamingAnswer = uiState.streamingImageAnswer,
                     onCopy = {
                         val toCopy = if (result.isError) {
                             result.technicalDetails.ifBlank { result.answer }
@@ -580,6 +643,7 @@ private fun PrimaryControlBlock(
                         }
                         onCopyText(toCopy)
                     },
+                    onDiscussSubmit = onDiscussImageResult,
                     onDismiss = onDismissImageResult,
                 )
             }
@@ -612,11 +676,163 @@ private fun PrimaryControlBlock(
 }
 
 @Composable
+private fun PendingImageNoteCard(
+    imageBytes: ByteArray?,
+    onSend: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    var noteText by remember(imageBytes) { mutableStateOf("") }
+    val previewBitmap = remember(imageBytes) {
+        imageBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pending_image_note_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "معاينة الصورة المختارة",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(MaterialTheme.shapes.small),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.ImageSearch,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "صورة جاهزة للإرسال",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "أضف معلومة اختيارية أو أرسل مباشرة",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("cancel_pending_image_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "إلغاء الصورة",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = { noteText = it },
+                label = { Text("إضافة معلومة للسؤال") },
+                placeholder = { Text("اختياري — مثال: المقصود جمع أو الحرف الثالث م") },
+                maxLines = 2,
+                singleLine = false,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSend(noteText) }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedLabelColor = MaterialTheme.colorScheme.primary,
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                ),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pending_image_note_input"),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = { onSend(noteText) },
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("submit_pending_image_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "إرسال",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("dismiss_pending_image_button"),
+                ) {
+                    Text(
+                        text = "إلغاء",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun InlineImageAnalysisCard(
     result: VoiceQueryResult,
+    isUpdating: Boolean,
+    streamingAnswer: String,
     onCopy: () -> Unit,
+    onDiscussSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var showDiscussBar by remember(result.answer, result.isError) { mutableStateOf(false) }
+    var discussNote by remember(result.answer, result.isError) { mutableStateOf("") }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
@@ -680,10 +896,27 @@ private fun InlineImageAnalysisCard(
                 }
             }
             Text(
-                text = result.answer,
+                text = if (isUpdating && streamingAnswer.isNotBlank()) streamingAnswer else result.answer,
                 style = MaterialTheme.typography.titleLarge,
                 color = if (result.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
             )
+            if (isUpdating) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "جاري تحديث الإجابة...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             if (result.heard.isNotBlank()) {
                 Text(
                     text = if (result.isError) "النص: ${result.heard}" else "المستخرج: ${result.heard}",
@@ -692,6 +925,95 @@ private fun InlineImageAnalysisCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (!result.isError) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { showDiscussBar = !showDiscussBar },
+                        enabled = !isUpdating,
+                        modifier = Modifier.testTag("inline_discuss_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Forum,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (showDiscussBar) "إخفاء المناقشة" else "ناقش / عدّل",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showDiscussBar,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = discussNote,
+                            onValueChange = { discussNote = it },
+                            placeholder = { Text("أضف توضيحاً (مثال: جمع، الحرف الثالث م)") },
+                            maxLines = 2,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    val clean = discussNote.trim()
+                                    if (clean.isNotEmpty() && !isUpdating) {
+                                        onDiscussSubmit(clean)
+                                        discussNote = ""
+                                        showDiscussBar = false
+                                    }
+                                }
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                cursorColor = MaterialTheme.colorScheme.primary,
+                            ),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("inline_discuss_input"),
+                        )
+                        Button(
+                            onClick = {
+                                val clean = discussNote.trim()
+                                if (clean.isNotEmpty()) {
+                                    onDiscussSubmit(clean)
+                                    discussNote = ""
+                                    showDiscussBar = false
+                                }
+                            },
+                            enabled = discussNote.isNotBlank() && !isUpdating,
+                            shape = MaterialTheme.shapes.small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("inline_discuss_send_button"),
+                        ) {
+                            Text(
+                                text = "إرسال",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

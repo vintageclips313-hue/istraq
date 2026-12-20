@@ -63,9 +63,9 @@ class MatchRiddleRuleUseCase {
             val rawTypes = root["question_types"] as? List<*> ?: emptyList<Any>()
             val types = rawTypes.mapNotNull { item ->
                 val obj = item as? Map<*, *> ?: return@mapNotNull null
-                val id = (obj["id"] as? String)?.trim().orEmpty()
-                val name = (obj["name"] as? String)?.trim().orEmpty()
-                val rule = (obj["rule"] as? String)?.trim().orEmpty()
+                val name = ((obj["name"] ?: obj["type"]) as? String)?.trim().orEmpty()
+                val rule = ((obj["rule"] ?: obj["description"] ?: obj["explanation"]) as? String)?.trim().orEmpty()
+                val id = (obj["id"] as? String)?.trim()?.takeIf(String::isNotEmpty) ?: name
                 if (id.isEmpty() || name.isEmpty() || rule.isEmpty()) return@mapNotNull null
                 val count = (obj["answer_count"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
                 val exObj = obj["example"] as? Map<*, *>
@@ -100,40 +100,10 @@ class MatchRiddleRuleUseCase {
     fun buildCompactHint(pack: RiddleRulesPack?, queryText: String): String {
         if (pack == null) return ""
         val matched = matchQuestionType(pack, queryText) ?: return ""
-        val parts = mutableListOf<String>()
-        val exampleText = if (matched.exampleQuestion.isNotBlank() && matched.exampleAnswers.isNotEmpty()) {
-            " | مثال: ${matched.exampleQuestion} => ${matched.exampleAnswers.joinToString("، ")}"
-        } else {
-            ""
-        }
-        parts.add("قاعدة(${matched.name}, عدد=${matched.answerCount}): ${matched.rule}$exampleText")
-
-        val g = pack.globalRules
-        val normalizedQuery = normalizeArabicForMatch(queryText)
-
-        if (g.lengthHint.isNotBlank() && queryText.any { it.isDigit() || it in '٠'..'٩' || it in '۰'..'۹' }) {
-            parts.add(g.lengthHint)
-        }
-        if (g.numberAgreement.isNotBlank()) {
-            parts.add(g.numberAgreement)
-        }
-
-        val matchedShifts = g.phoneticShifts.entries.filter { (dialect, _) ->
-            val cleanDialect = normalizeArabicForMatch(dialect)
-            cleanDialect.isNotEmpty() && normalizedQuery.contains(cleanDialect)
-        }
-        if (g.dialectRule.isNotBlank() && (matchedShifts.isNotEmpty() || normalizedQuery.contains("لهج"))) {
-            parts.add(g.dialectRule)
-        }
-        if (matchedShifts.isNotEmpty()) {
-            val shiftsSummary = matchedShifts.joinToString("؛ ") { "${it.key}: ${it.value}" }
-            parts.add("تحويل صوتي: $shiftsSummary")
-        }
-        if (g.rareLexiconRule.isNotBlank() && (normalizedQuery.contains("معجم") || normalizedQuery.contains("نادر") || normalizedQuery.contains("فصحى"))) {
-            parts.add(g.rareLexiconRule)
-        }
-
-        return parts.joinToString("\n")
+        val cleanName = matched.name.trim()
+        val cleanRule = matched.rule.trim()
+        if (cleanName.isEmpty() || cleanRule.isEmpty()) return ""
+        return "طبّق هذه القاعدة حرفياً قبل استخراج أقصر إجابة مباشرة:\nنوع السؤال: $cleanName\nالشرح: $cleanRule"
     }
 
     private fun normalizeArabicForMatch(input: String): String {

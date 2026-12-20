@@ -908,7 +908,7 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `riddle rule matcher parses json, matches longest type, handles silent failures, and only runs when enabled`() = runTest {
+    fun `riddle rule matcher emits only matched name and explanation at start and ignores global rules and examples`() = runTest {
         val sampleJson = """
             {
               "app": "مضمار",
@@ -935,6 +935,10 @@ class IstraqDomainTest {
                   "answer_count": 1,
                   "rule": "قواعد مرايا لكن الكلمتين تشيران إلى مسمى واحد محدد.",
                   "example": { "question": "أصفر رنان", "answer": ["الذهب"] }
+                },
+                {
+                  "type": "عكس الحرف",
+                  "description": "اقلب ترتيب الحروف للحصول على الكلمة المطلوبة."
                 }
               ]
             }
@@ -948,11 +952,20 @@ class IstraqDomainTest {
         assertEquals("", matcher.buildCompactHint(pack, "ما عاصمة فرنسا؟"))
 
         val hint = matcher.buildCompactHint(pack, "مرايا مبهم 5 باللهجة العراقي")
-        assertTrue(hint.contains("مرايا مبهم"))
-        assertTrue(hint.contains("الذهب"))
-        assertTrue(hint.contains("الرقم المرافق للسؤال"))
-        assertTrue(hint.contains("المفرد يقابله مفرد"))
-        assertTrue(hint.contains("العراقي"))
+        assertTrue(hint.startsWith("طبّق هذه القاعدة حرفياً"))
+        assertTrue(hint.contains("نوع السؤال: مرايا مبهم"))
+        assertTrue(hint.contains("الشرح: قواعد مرايا لكن الكلمتين تشيران إلى مسمى واحد محدد."))
+        assertFalse(hint.contains("الذهب"))
+        assertFalse(hint.contains("الرقم المرافق للسؤال"))
+        assertFalse(hint.contains("المفرد يقابله مفرد"))
+        assertFalse(hint.contains("العراقي"))
+        assertFalse(hint.contains("global_rules"))
+        assertFalse(hint.contains("عدد="))
+
+        // Supports type + description alias fields too
+        val aliasHint = matcher.buildCompactHint(pack, "عكس الحرف لـ باب")
+        assertTrue(aliasHint.contains("نوع السؤال: عكس الحرف"))
+        assertTrue(aliasHint.contains("الشرح: اقلب ترتيب الحروف للحصول على الكلمة المطلوبة."))
 
         var providerCalls = 0
         var lastContextHint = ""
@@ -969,8 +982,10 @@ class IstraqDomainTest {
                 lastContextHint = contextHint
                 return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 10L, isError = false)
             }
-            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
-                VoiceQueryResult("الذهب", "عام", elapsedMs = 10L, isError = false)
+            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
+                lastContextHint = contextHint
+                return VoiceQueryResult("الذهب", "مرايا مبهم", elapsedMs = 10L, isError = false)
+            }
             override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
                 VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
             override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
@@ -992,11 +1007,111 @@ class IstraqDomainTest {
         assertEquals(0, providerCalls)
         assertFalse(lastContextHint.contains("مرايا مبهم"))
 
-        // Enabled explicitly: called once and compact rule injected
+        // Enabled explicitly: called once and strict rule placed at the very start
         fakePrefsOff.setRiddlesModeEnabled(true)
         ucOff.processSpokenText("مرايا مبهم أصفر رنان")
         assertEquals(1, providerCalls)
-        assertTrue(lastContextHint.contains("مرايا مبهم"))
+        assertTrue(lastContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
+        assertTrue(lastContextHint.contains("نوع السؤال: مرايا مبهم"))
+        assertFalse(lastContextHint.contains("الرقم المرافق للسؤال"))
+    }
+
+    @Test
+    fun `discussion mode sends image with note and follow-up keeps previous answer image and strict formatting`() = runTest {
+        val sampleJson = """
+            {
+              "question_types": [
+                {
+                  "name": "مرايا مبهم",
+                  "rule": "كلمتان تشيران لمسمى واحد."
+                }
+              ]
+            }
+        """.trimIndent()
+        val matcher = MatchRiddleRuleUseCase()
+        val pack = matcher.parseJson(sampleJson)
+        val riddleProvider = object : RiddleRulesProvider {
+            override fun buildCompactHint(queryText: String): String = matcher.buildCompactHint(pack, queryText)
+        }
+
+        var usedImageCall = false
+        var usedTextCall = false
+        var capturedImageBytes: ByteArray? = null
+        var capturedContextHint = ""
+
+        val fakeGateway = object : VoiceAssistantGateway {
+            override suspend fun askFromAudio(audioBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?) =
+                VoiceQueryResult("", "عام", elapsedMs = 10L, isError = true)
+
+            override suspend fun askFromText(spokenText: String, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
+                usedTextCall = true
+                capturedContextHint = contextHint
+                return VoiceQueryResult("جواب1 / جواب2", "عام", heard = spokenText, elapsedMs = 12L, isError = false)
+            }
+
+            override suspend fun askFromImage(imageBytes: ByteArray, contextHint: String, config: AiRequestConfig, onPartialAnswer: ((String) -> Unit)?): VoiceQueryResult {
+                usedImageCall = true
+                capturedImageBytes = imageBytes
+                capturedContextHint = contextHint
+                return VoiceQueryResult("أحمد / خالد ٣", "مرايا مبهم", heard = "مرايا مبهم أصفر رنان", elapsedMs = 15L, isError = false)
+            }
+
+            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
+                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
+
+            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
+                Result.success(emptyList<String>())
+
+            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
+                Result.success("ok")
+        }
+
+        val prefs = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = true))
+        val uc = ProcessVoiceQuestionUseCase(
+            preferencesRepository = prefs,
+            voiceAssistantGateway = fakeGateway,
+            sessionContextUseCase = ManageSessionContextUseCase(),
+            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
+            riddleRulesProvider = riddleProvider,
+        )
+
+        val imgBytes = byteArrayOf(1, 2, 3, 4)
+        uc.processImage(imageBytes = imgBytes, discussionNote = "مرايا مبهم الحرف الثالث ه")
+        assertTrue(usedImageCall)
+        assertEquals(4, capturedImageBytes?.size)
+        assertTrue(capturedContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
+        assertTrue(capturedContextHint.contains("نوع السؤال: مرايا مبهم"))
+        assertTrue(capturedContextHint.contains("الحرف الثالث ه"))
+
+        // Follow-up discussion with image keeps image + previous question + previous answer + note + formatting
+        usedImageCall = false
+        capturedImageBytes = null
+        val discussedWithImage = uc.discussAnswer(
+            previousQuestion = "مرايا مبهم أصفر رنان",
+            previousAnswer = "نحاس",
+            discussionNote = "المقصود جمع ومعدن ثمين",
+            imageBytes = imgBytes,
+        )
+        assertTrue(usedImageCall)
+        assertEquals(4, capturedImageBytes?.size)
+        assertTrue(capturedContextHint.startsWith("طبّق هذه القاعدة حرفياً"))
+        assertTrue(capturedContextHint.contains("السؤال السابق: مرايا مبهم أصفر رنان"))
+        assertTrue(capturedContextHint.contains("الإجابة السابقة: نحاس"))
+        assertTrue(capturedContextHint.contains("المقصود جمع ومعدن ثمين"))
+        assertEquals("أحمد، خالد 3", discussedWithImage.answer)
+
+        // Follow-up discussion without image falls back cleanly to text endpoint
+        usedTextCall = false
+        val discussedTextOnly = uc.discussAnswer(
+            previousQuestion = "سؤال سريع",
+            previousAnswer = "قديم",
+            discussionNote = "عدّل للجمع",
+            imageBytes = null,
+        )
+        assertTrue(usedTextCall)
+        assertTrue(capturedContextHint.contains("الإجابة السابقة: قديم"))
+        assertTrue(capturedContextHint.contains("عدّل للجمع"))
+        assertEquals("جواب1، جواب2", discussedTextOnly.answer)
     }
 
     private class FakePreferencesRepository(initial: PreferencesSnapshot) : PreferencesRepository {

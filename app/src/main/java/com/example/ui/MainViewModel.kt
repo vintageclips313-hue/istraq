@@ -94,6 +94,9 @@ data class MainUiState(
     val tessOcrReady: Boolean = false,
     val isAnalyzingImage: Boolean = false,
     val imageAnalysisResult: VoiceQueryResult? = null,
+    val streamingImageAnswer: String = "",
+    val hasPendingImage: Boolean = false,
+    val pendingImageBytes: ByteArray? = null,
     val isOnboardingCompleted: Boolean = true,
     val showOnboardingReplay: Boolean = false,
 ) {
@@ -131,6 +134,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _tessOcrReady = MutableStateFlow(ocrEngine.isReady())
     private val _isAnalyzingImage = MutableStateFlow(false)
     private val _imageAnalysisResult = MutableStateFlow<VoiceQueryResult?>(null)
+    private val _streamingImageAnswer = MutableStateFlow("")
+    private val _pendingImageBytes = MutableStateFlow<ByteArray?>(null)
+    private var lastAnalyzedImageBytes: ByteArray? = null
     private val _showOnboardingReplay = MutableStateFlow(false)
 
     init {
@@ -181,12 +187,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private val imageDiscussFlow = combine(
+        _pendingImageBytes,
+        _streamingImageAnswer,
+    ) { pendingBytes, streaming ->
+        ImageDiscussBundle(
+            pendingBytes = pendingBytes,
+            streamingAnswer = streaming,
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         runtimeFlagsFlow,
         engineFlagsFlow,
+        imageDiscussFlow,
         prefsRepo.state,
         sessionContextUseCase.sessionTurns,
-    ) { runtime, engine, snapshot, turns ->
+    ) { runtime, engine, imageDiscuss, snapshot, turns ->
         MainUiState(
             permissions = runtime.permissions,
             isServiceRunning = runtime.isRunning,
@@ -221,6 +238,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tessOcrReady = engine.tessOcrReady,
             isAnalyzingImage = engine.isAnalyzingImage,
             imageAnalysisResult = engine.imageAnalysisResult,
+            streamingImageAnswer = imageDiscuss.streamingAnswer,
+            hasPendingImage = imageDiscuss.pendingBytes != null && imageDiscuss.pendingBytes.isNotEmpty(),
+            pendingImageBytes = imageDiscuss.pendingBytes,
             isOnboardingCompleted = snapshot.isOnboardingCompleted,
             showOnboardingReplay = engine.showOnboardingReplay,
         )
@@ -244,6 +264,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isAnalyzingImage: Boolean,
         val imageAnalysisResult: VoiceQueryResult?,
         val showOnboardingReplay: Boolean,
+    )
+
+    private data class ImageDiscussBundle(
+        val pendingBytes: ByteArray?,
+        val streamingAnswer: String,
     )
 
     private fun buildInitialState(app: Application): MainUiState {
@@ -337,14 +362,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastCrashLog.value = ""
     }
 
-    fun analyzeImageUri(uri: Uri) {
+    fun prepareImageForAnalysis(uri: Uri) {
         if (_isAnalyzingImage.value) return
-        _isAnalyzingImage.value = true
         _imageAnalysisResult.value = null
+        _streamingImageAnswer.value = ""
         viewModelScope.launch {
             try {
                 val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImageUri(uri) }
                 if (jpegBytes == null || jpegBytes.isEmpty()) {
+                    _pendingImageBytes.value = null
                     _imageAnalysisResult.value = VoiceQueryResult(
                         answer = "تعذر قراءة الصورة المختارة",
                         topic = "تنبيه",
@@ -353,7 +379,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     return@launch
                 }
-                val result = processUseCase.processImage(jpegBytes)
+                _pendingImageBytes.value = jpegBytes
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                crashLogManager.recordNonFatal("MainViewModel.prepareImageForAnalysis", t)
+                _pendingImageBytes.value = null
+                _imageAnalysisResult.value = VoiceQueryResult(
+                    answer = "تعذر قراءة الصورة المختارة",
+                    topic = "تنبيه",
+                    elapsedMs = 0L,
+                    isError = true,
+                    technicalDetails = t.localizedMessage.orEmpty(),
+                )
+            }
+        }
+    }
+
+    fun cancelPendingImage() {
+        _pendingImageBytes.value = null
+        _streamingImageAnswer.value = ""
+    }
+
+    fun submitPendingImage(discussionNote: String) {
+        val jpegBytes = _pendingImageBytes.value ?: return
+        if (_isAnalyzingImage.value) return
+        lastAnalyzedImageBytes = jpegBytes
+        _pendingImageBytes.value = null
+        _isAnalyzingImage.value = true
+        _imageAnalysisResult.value = null
+        _streamingImageAnswer.value = ""
+        viewModelScope.launch {
+            try {
+                val result = processUseCase.processImage(
+                    imageBytes = jpegBytes,
+                    discussionNote = discussionNote.trim(),
+                    onPartialAnswer = { chunk ->
+                        val clean = chunk.trim()
+                        if (clean.isNotEmpty()) {
+                            val removeHamza = prefsRepo.currentSnapshot().removeHamza
+                            _streamingImageAnswer.value = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
+                        }
+                    },
+                )
                 if (!result.isError && result.answer.isNotBlank()) {
                     copyTextToClipboard(result.answer)
                 }
@@ -361,7 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                crashLogManager.recordNonFatal("MainViewModel.analyzeImageUri", t)
+                crashLogManager.recordNonFatal("MainViewModel.submitPendingImage", t)
                 val snap = prefsRepo.currentSnapshot()
                 val err = UserErrorSanitizer.fromThrowable(
                     t = t,
@@ -377,6 +445,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     technicalDetails = err.technicalDetails,
                 )
             } finally {
+                _streamingImageAnswer.value = ""
+                _isAnalyzingImage.value = false
+            }
+        }
+    }
+
+    fun discussImageResult(discussionNote: String) {
+        val current = _imageAnalysisResult.value ?: return
+        val cleanNote = discussionNote.trim()
+        if (cleanNote.isEmpty() || _isAnalyzingImage.value) return
+        _isAnalyzingImage.value = true
+        _streamingImageAnswer.value = ""
+        viewModelScope.launch {
+            try {
+                val result = processUseCase.discussAnswer(
+                    previousQuestion = current.heard,
+                    previousAnswer = current.answer,
+                    discussionNote = cleanNote,
+                    imageBytes = lastAnalyzedImageBytes,
+                    onPartialAnswer = { chunk ->
+                        val clean = chunk.trim()
+                        if (clean.isNotEmpty()) {
+                            val removeHamza = prefsRepo.currentSnapshot().removeHamza
+                            _streamingImageAnswer.value = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
+                        }
+                    },
+                )
+                if (!result.isError && result.answer.isNotBlank()) {
+                    copyTextToClipboard(result.answer)
+                }
+                _imageAnalysisResult.value = result
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                crashLogManager.recordNonFatal("MainViewModel.discussImageResult", t)
+                val snap = prefsRepo.currentSnapshot()
+                val err = UserErrorSanitizer.fromThrowable(
+                    t = t,
+                    providerLabel = snap.selectedProvider.displayNameAr,
+                    modelName = snap.activeModelName,
+                    fallbackMessage = "تعذر إعادة الإجابة",
+                )
+                _imageAnalysisResult.value = VoiceQueryResult(
+                    answer = err.userMessage,
+                    topic = "تنبيه",
+                    heard = current.heard,
+                    elapsedMs = 0L,
+                    isError = true,
+                    technicalDetails = err.technicalDetails,
+                )
+            } finally {
+                _streamingImageAnswer.value = ""
                 _isAnalyzingImage.value = false
             }
         }
@@ -384,6 +504,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissImageAnalysisResult() {
         _imageAnalysisResult.value = null
+        _streamingImageAnswer.value = ""
+        lastAnalyzedImageBytes = null
     }
 
     fun importTessTrainedDataFromUri(uri: Uri, onComplete: (Result<Boolean>) -> Unit) {

@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
@@ -19,6 +20,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -51,6 +55,7 @@ class OverlayController(
     private val onAlternativeClick: (String) -> Unit,
     private val onToggleHamzaClick: () -> Unit,
     private val onScreenshotClick: () -> Unit,
+    private val onDiscussSubmit: (String) -> Unit = {},
     private val onDismissRequested: () -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -86,6 +91,7 @@ class OverlayController(
     private var targetPillAlpha: Float = 0.94f
 
     private var resultCardView: LinearLayout? = null
+    private var resultCardParams: WindowManager.LayoutParams? = null
     private var topicBadge: TextView? = null
     private var latencyText: TextView? = null
     private var hamzaChip: TextView? = null
@@ -97,6 +103,9 @@ class OverlayController(
     private var alternativesContainer: LinearLayout? = null
     private var accessibilityCtaButton: TextView? = null
     private var feedbackRow: LinearLayout? = null
+    private var discussInputRow: LinearLayout? = null
+    private var discussEditText: EditText? = null
+    private var isDiscussOpen: Boolean = false
     private var actionsRow: LinearLayout? = null
     private var copyActionButton: TextView? = null
     private var ignoreActionButton: TextView? = null
@@ -640,6 +649,7 @@ class OverlayController(
 
     fun showCorrectionListeningState() = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
         applyObsidianCardStyle(card, borderColor = 0xFFEF4444.toInt())
@@ -675,6 +685,7 @@ class OverlayController(
 
     fun showLearnedFlashAndClose(correctAnswer: String) = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
         applyObsidianCardStyle(card, borderColor = 0xFF34D399.toInt())
@@ -707,6 +718,7 @@ class OverlayController(
 
     fun showAccessibilityActivationAlert(onOpenAccessibility: () -> Unit) = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         pendingAccessibilityAction = onOpenAccessibility
         currentIsError = false
         currentTechnicalDetails = ""
@@ -750,6 +762,7 @@ class OverlayController(
         val clean = partialText.trim()
         if (clean.isEmpty()) return@runOnMain
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         pendingAccessibilityAction = null
         currentIsError = false
         ensureResultCard()
@@ -796,6 +809,7 @@ class OverlayController(
         technicalDetails: String = "",
     ) = runOnMain {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         currentDisplayedAnswer = answer
         currentTechnicalDetails = technicalDetails
         currentIsError = isError
@@ -931,8 +945,65 @@ class OverlayController(
 
     private fun hideResultInternal() {
         mainHandler.removeCallbacks(autoHideFlashRunnable)
+        closeDiscussBar()
         pendingAccessibilityAction = null
         resultCardView?.visibility = View.GONE
+    }
+
+    private fun openDiscussBar() {
+        val row = discussInputRow ?: return
+        val edit = discussEditText ?: return
+        isDiscussOpen = true
+        row.visibility = View.VISIBLE
+        setResultCardFocusable(true)
+        edit.requestFocus()
+        mainHandler.postDelayed({
+            if (isDiscussOpen && edit.isAttachedToWindow) {
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }, 80L)
+    }
+
+    private fun closeDiscussBar() {
+        val edit = discussEditText
+        if (edit != null) {
+            runCatching {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(edit.windowToken, 0)
+            }
+            edit.text?.clear()
+            edit.clearFocus()
+        }
+        discussInputRow?.visibility = View.GONE
+        if (isDiscussOpen) {
+            isDiscussOpen = false
+            setResultCardFocusable(false)
+        }
+    }
+
+    private fun submitDiscussFromBar() {
+        val note = discussEditText?.text?.toString()?.trim().orEmpty()
+        if (note.isEmpty()) return
+        closeDiscussBar()
+        runCatching { onDiscussSubmit(note) }
+            .onFailure { Log.e(TAG, "onDiscussSubmit failed", it) }
+    }
+
+    private fun setResultCardFocusable(focusable: Boolean) {
+        val card = resultCardView ?: return
+        val params = resultCardParams ?: return
+        val updatedFlags = if (focusable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (params.flags != updatedFlags) {
+            params.flags = updatedFlags
+            safeUpdateViewLayout(card, params)
+        }
     }
 
     private fun applyObsidianCardStyle(card: LinearLayout, borderColor: Int) {
@@ -974,6 +1045,7 @@ class OverlayController(
                     gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                     y = dp(18)
                 }
+                resultCardParams = params
                 safeAddView(existing, params)
             }
             return
@@ -1197,12 +1269,118 @@ class OverlayController(
             weight = 1f,
         ) {
             onRejectClick()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+        }
+
+        val discussBtn = createActionButton(
+            label = "ناقش",
+            textColor = 0xFFD4AF37.toInt(),
+            bgColor = 0xFF1A1A1F.toInt(),
+            strokeColor = 0x99D4AF37.toInt(),
+            weight = 0.9f,
+            textSizeSp = 14f,
+        ) {
+            if (isDiscussOpen) closeDiscussBar() else openDiscussBar()
         }
 
         fbRow.addView(approveBtn)
         fbRow.addView(rejectBtn)
+        fbRow.addView(discussBtn)
         feedbackRow = fbRow
         card.addView(fbRow)
+
+        val discRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        val discInput = EditText(context).apply {
+            hint = "أضف توضيحاً أو عدّل الإجابة..."
+            setHintTextColor(0xFF9E998E.toInt())
+            setTextColor(0xFFF6F2E9.toInt())
+            textSize = 14f
+            typeface = secondaryTypeface
+            minHeight = dp(48)
+            maxLines = 2
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0x99D4AF37.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    submitDiscussFromBar()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        discussEditText = discInput
+
+        val discSendBtn = TextView(context).apply {
+            text = "إرسال"
+            textSize = 13.5f
+            typeface = camelBold
+            setTextColor(0xFF09090B.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(56)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFD4AF37.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { submitDiscussFromBar() }
+        }
+
+        val discCloseBtn = TextView(context).apply {
+            text = "✕"
+            textSize = 15f
+            typeface = camelBold
+            setTextColor(0xFF9E998E.toInt())
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "إغلاق المناقشة"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF1A1A1F.toInt())
+                setStroke(dp(1), 0xFF24242A.toInt())
+            }
+            setOnClickListener { closeDiscussBar() }
+        }
+
+        discRow.addView(discInput)
+        discRow.addView(discSendBtn)
+        discRow.addView(discCloseBtn)
+        discussInputRow = discRow
+        card.addView(discRow)
 
         val actRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1278,6 +1456,7 @@ class OverlayController(
         }
 
         resultCardView = card
+        resultCardParams = params
         safeAddView(card, params)
     }
 
@@ -1312,6 +1491,7 @@ class OverlayController(
 
     fun destroy() = runOnMain {
         mainHandler.removeCallbacksAndMessages(null)
+        closeDiscussBar()
         pulseAnimator?.cancel()
         pulseAnimator = null
         snapAnimator?.cancel()
@@ -1321,6 +1501,9 @@ class OverlayController(
         safeRemoveView(dismissTargetView)
         pillView = null
         resultCardView = null
+        resultCardParams = null
+        discussInputRow = null
+        discussEditText = null
         dismissTargetView = null
         dismissTargetBg = null
         dismissTargetIcon = null

@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.PickVisualMedia()
                 ) { uri ->
                     if (uri != null) {
-                        viewModel.analyzeImageUri(uri)
+                        viewModel.prepareImageForAnalysis(uri)
                     }
                 }
 
@@ -271,6 +271,9 @@ class MainActivity : ComponentActivity() {
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
+                        onSubmitPendingImage = { note -> viewModel.submitPendingImage(note) },
+                        onCancelPendingImage = { viewModel.cancelPendingImage() },
+                        onDiscussImageResult = { note -> viewModel.discussImageResult(note) },
                         onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
                         onRequestMicPermission = {
                             pendingAutoStart = false
@@ -397,7 +400,7 @@ class MainActivity : ComponentActivity() {
         if (!mime.startsWith("image/", ignoreCase = true)) return
         val sharedUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             ?: return
-        viewModel.analyzeImageUri(sharedUri)
+        viewModel.prepareImageForAnalysis(sharedUri)
         intent.action = null
     }
 

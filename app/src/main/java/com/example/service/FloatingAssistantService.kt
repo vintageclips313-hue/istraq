@@ -68,6 +68,7 @@ class FloatingAssistantService : Service() {
         val alternatives: List<String>,
         val rejectedAnswers: List<String>,
         val isError: Boolean,
+        val imageBytes: ByteArray? = null,
     )
 
     private data class PendingCorrectionContext(
@@ -106,6 +107,7 @@ class FloatingAssistantService : Service() {
             onAlternativeClick = { alt -> safeUiAction("alt_click") { handleAlternativeClick(alt) } },
             onToggleHamzaClick = { safeUiAction("hamza_click") { handleToggleHamzaClick() } },
             onScreenshotClick = { safeUiAction("screenshot_click") { handleScreenshotClick() } },
+            onDiscussSubmit = { note -> safeUiAction("discuss_submit") { handleDiscussSubmit(note) } },
             onDismissRequested = {
                 setRunningState(false)
                 stopSelf()
@@ -675,6 +677,7 @@ class FloatingAssistantService : Service() {
                 elapsedMs = result.elapsedMs,
                 isError = result.isError,
                 technicalDetails = result.technicalDetails,
+                sourceImageBytes = jpegBytes,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -698,6 +701,49 @@ class FloatingAssistantService : Service() {
         }
     }
 
+    private fun handleDiscussSubmit(note: String) {
+        val current = lastDisplayedQuestion ?: return
+        val cleanNote = note.trim()
+        if (cleanNote.isEmpty()) return
+        if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
+
+        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
+        overlayController.setPillState(PillState.SENDING)
+        serviceScope.launch {
+            try {
+                val result = AppContainer.processVoiceQuestionUseCase.discussAnswer(
+                    previousQuestion = current.heard,
+                    previousAnswer = current.answer,
+                    discussionNote = cleanNote,
+                    imageBytes = current.imageBytes,
+                    onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
+                )
+                presentResult(
+                    answer = result.answer,
+                    topic = result.topic,
+                    heard = result.heard,
+                    alternatives = result.alternatives,
+                    elapsedMs = result.elapsedMs,
+                    isError = result.isError,
+                    technicalDetails = result.technicalDetails,
+                    sourceImageBytes = current.imageBytes,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppContainer.crashLogManager.recordNonFatal("handleDiscussSubmit", t)
+                val err = sanitizeThrowable(t, "تعذر تحديث الإجابة")
+                presentErrorCard(
+                    message = err.userMessage,
+                    technicalDetails = err.technicalDetails,
+                    heard = current.heard,
+                )
+            } finally {
+                overlayController.setPillState(PillState.IDLE)
+            }
+        }
+    }
+
     private fun presentResult(
         answer: String,
         topic: String,
@@ -706,6 +752,7 @@ class FloatingAssistantService : Service() {
         elapsedMs: Long,
         isError: Boolean,
         technicalDetails: String = "",
+        sourceImageBytes: ByteArray? = null,
     ) {
         if (!isError && answer.isNotBlank()) {
             copyToClipboard(answer)
@@ -717,6 +764,7 @@ class FloatingAssistantService : Service() {
             alternatives = alternatives,
             rejectedAnswers = emptyList(),
             isError = isError,
+            imageBytes = sourceImageBytes,
         )
         val removeHamza = AppContainer.preferencesRepository.currentSnapshot().removeHamza
         AppContainer.overlayStateHolder.updateOverlayState(
