@@ -41,41 +41,40 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.IstraqTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Interactive Obsidian & Gold splash screen (~1.4s duration with instant tap-to-skip).
- * Features the star-free brushed-gold wordmark with a subtle expanding acoustic horizon rule.
+ * Refined Obsidian & Gold editorial arrival (~1.25s with instant tap-to-skip).
+ * Uses zero heavy shaders or blocking initialization.
  */
 @Composable
 fun SplashScreen(
     onFinished: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     val logoAlpha = remember { Animatable(0f) }
-    val logoScale = remember { Animatable(0.95f) }
+    val logoScale = remember { Animatable(0.94f) }
     val lineProgress = remember { Animatable(0f) }
     val signatureAlpha = remember { Animatable(0f) }
 
-    val primaryGold = MaterialTheme.colorScheme.primary
-    val mutedGold = MaterialTheme.colorScheme.onSurfaceVariant
-
     LaunchedEffect(Unit) {
         launch {
-            logoAlpha.animateTo(1f, animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            logoAlpha.animateTo(1f, animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
         }
         launch {
-            logoScale.animateTo(1f, animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing))
+            logoScale.animateTo(1f, animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(180L)
-            lineProgress.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
+            delay(150L)
+            lineProgress.animateTo(1f, animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(220L)
-            signatureAlpha.animateTo(1f, animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            delay(190L)
+            signatureAlpha.animateTo(1f, animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing))
         }
-        delay(1400L)
+        delay(1250L)
         onFinished()
     }
 
@@ -83,7 +82,7 @@ fun SplashScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(c.background)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -92,14 +91,13 @@ fun SplashScreen(
                 .testTag("splash_screen"),
             contentAlignment = Alignment.Center,
         ) {
-            // Subtle warm radial glow behind the wordmark
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height * 0.46f)
-                val radius = size.minDimension * 0.56f
+                val center = Offset(size.width / 2f, size.height * 0.45f)
+                val radius = size.minDimension * 0.52f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryGold.copy(alpha = 0.08f * logoAlpha.value),
+                            c.gold.copy(alpha = (if (c.isDark) 0.10f else 0.08f) * logoAlpha.value),
                             Color.Transparent,
                         ),
                         center = center,
@@ -119,8 +117,8 @@ fun SplashScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .widthIn(max = 310.dp)
-                        .fillMaxWidth(0.76f)
+                        .widthIn(max = 290.dp)
+                        .fillMaxWidth(0.72f)
                         .aspectRatio(2.27f)
                         .graphicsLayer {
                             alpha = logoAlpha.value
@@ -137,14 +135,13 @@ fun SplashScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Subtle expanding acoustic hairline accent (no star/sparkle)
                 Canvas(
                     modifier = Modifier
-                        .widthIn(max = 180.dp)
-                        .fillMaxWidth(0.45f)
-                        .height(3.dp)
+                        .widthIn(max = 170.dp)
+                        .fillMaxWidth(0.42f)
+                        .height(3.dp),
                 ) {
                     val halfSpan = (size.width / 2f) * lineProgress.value
                     val cx = size.width / 2f
@@ -154,7 +151,7 @@ fun SplashScreen(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    primaryGold.copy(alpha = 0.78f * logoAlpha.value),
+                                    c.gold.copy(alpha = 0.85f * logoAlpha.value),
                                     Color.Transparent,
                                 ),
                                 startX = cx - halfSpan,
@@ -171,27 +168,36 @@ fun SplashScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "تطوير: ربيع العراقي",
-                    style = MaterialTheme.typography.bodyLarge.copy(
+                    text = "مساعد صوتي وبصري عربي فوري",
+                    style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.3.sp,
+                        letterSpacing = 0.2.sp,
                     ),
-                    color = primaryGold.copy(alpha = 0.9f),
+                    color = c.textSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = signatureAlpha.value
-                    },
+                    modifier = Modifier.graphicsLayer { alpha = signatureAlpha.value },
                 )
             }
 
-            Text(
-                text = "المس للتخطي",
-                style = MaterialTheme.typography.bodyMedium,
-                color = mutedGold.copy(alpha = 0.55f * signatureAlpha.value),
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 42.dp),
-            )
+                    .padding(bottom = 38.dp)
+                    .graphicsLayer { alpha = signatureAlpha.value },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "تطوير: ربيع العراقي",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                    color = c.gold.copy(alpha = 0.9f),
+                )
+                Text(
+                    text = "المس للتخطي",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textMuted,
+                )
+            }
         }
     }
 }

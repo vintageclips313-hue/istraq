@@ -10,6 +10,9 @@ import com.example.domain.model.ThinkingMode
 import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
+import com.example.domain.security.InputValidation
+import com.example.domain.security.RequestRateLimiter
+import com.example.domain.security.SecurityRedactor
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -38,6 +41,7 @@ import org.json.JSONObject
 class GeminiClient(
     private val httpClient: OkHttpClient,
     private val onAttemptLog: ((String) -> Unit)? = null,
+    private val rateLimiter: RequestRateLimiter = RequestRateLimiter(maxRequests = 30, windowMs = 60_000L),
 ) : AiProviderClient {
 
     private val answerSchema by lazy {
@@ -75,8 +79,19 @@ class GeminiClient(
         onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
         val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
-        val modelName = config.modelName.trim().ifEmpty { AiProvider.GEMINI.defaultModel }
+        val modelName = InputValidation.sanitizeModelName(config.modelName)
+            .ifEmpty { AiProvider.GEMINI.defaultModel }
         val apiKey = config.apiKey.trim()
+        if (!rateLimiter.tryAcquire()) {
+            val waitSec = ((rateLimiter.retryAfterMs() + 999L) / 1000L).coerceAtLeast(1L)
+            return VoiceQueryResult(
+                answer = "تم بلوغ حد الطلبات المحلي مؤقتاً، أعد المحاولة بعد $waitSec ثانية",
+                topic = "تنبيه",
+                elapsedMs = 0L,
+                isError = true,
+                modelUsed = modelName,
+            )
+        }
         return if (apiKey.isNotEmpty()) {
             askViaRest(
                 payload = payload,
@@ -111,8 +126,12 @@ class GeminiClient(
     ): Result<List<String>> {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return Result.success(provider.suggestedModels)
-        val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey"
-        val req = Request.Builder().url(url).get().build()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models"
+        val req = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", cleanKey)
+            .get()
+            .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
@@ -311,7 +330,7 @@ class GeminiClient(
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 lastError = t
                 val transient = t is Exception && isTransientAiFailure(t)
-                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName}: ${t.message.orEmpty().take(90)} (${attemptMs} ms)")
+                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName}: ${SecurityRedactor.truncateAndRedact(t.message, 90)} (${attemptMs} ms)")
                 if (!transient) {
                     break
                 }
@@ -457,7 +476,7 @@ class GeminiClient(
                 lastThrown = ce
             } catch (t: Throwable) {
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
-                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName}: ${t.message.orEmpty().take(90)} (${attemptMs} ms)")
+                attemptTrail.add("$candidateModel -> ${t::class.java.simpleName}: ${SecurityRedactor.truncateAndRedact(t.message, 90)} (${attemptMs} ms)")
                 lastThrown = t
                 if (isNonTransientClientError(t)) break
             }
@@ -566,10 +585,11 @@ class GeminiClient(
             )
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse&key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse"
         val request = Request.Builder()
             .url(url)
             .post(body.toString().toRequestBody(AiResponseParser.JSON_MEDIA_TYPE))
+            .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("Accept", "text/event-stream")
             .header("Connection", "close")
@@ -771,15 +791,16 @@ class GeminiClient(
     private fun extractApiErrorMessage(responseBody: String): String {
         val clean = responseBody.trim()
         if (clean.isEmpty()) return ""
-        return runCatching {
+        val extracted = runCatching {
             val err = JSONObject(clean).optJSONObject("error")
             err?.optString("message", "")?.trim().orEmpty().ifBlank { clean.take(120) }
         }.getOrDefault(clean.take(120))
+        return SecurityRedactor.truncateAndRedact(extracted, 120)
     }
 
     private fun logAttempts(trail: List<String>) {
         if (trail.isEmpty()) return
-        onAttemptLog?.invoke("Gemini: ${trail.joinToString(" | ")}")
+        onAttemptLog?.invoke(SecurityRedactor.redact("Gemini: ${trail.joinToString(" | ")}"))
     }
 
     private fun isSearchToolOnlyFailure(e: Exception): Boolean {

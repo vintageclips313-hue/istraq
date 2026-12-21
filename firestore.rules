@@ -1,0 +1,309 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny catch-all rule.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSyncMeta(data, userId) {
+      return data.userId is string
+        && data.userId == userId
+        && data.version is int
+        && data.version >= 1
+        && data.version <= 10000000
+        && data.updatedAtClientMs is int
+        && data.updatedAtClientMs >= 0
+        && data.updatedAtClientMs <= request.time.toMillis() + 300000
+        && data.deviceId is string
+        && data.deviceId.size() > 0
+        && data.deviceId.size() <= 64
+        && data.createdAt is timestamp
+        && data.createdAt <= request.time
+        && data.updatedAt is timestamp
+        && data.updatedAt <= request.time;
+    }
+
+    function isValidImmutableMetaOnUpdate() {
+      return incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().version > existing().version
+        && incoming().updatedAt is timestamp
+        && incoming().updatedAt <= request.time;
+    }
+
+    // 1. User Sync Settings
+    function allowedSettingsKeys() {
+      return [
+        'userId',
+        'removeHamza',
+        'riddlesModeEnabled',
+        'useGoogleSearch',
+        'useLocalOcrForImages',
+        'thinkingMode',
+        'voiceInputMode',
+        'screenCaptureMode',
+        'autoStopOnSilence',
+        'manualTopic',
+        'totalQuestionsCount',
+        'version',
+        'updatedAtClientMs',
+        'deviceId',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function mutableSettingsKeys() {
+      return [
+        'removeHamza',
+        'riddlesModeEnabled',
+        'useGoogleSearch',
+        'useLocalOcrForImages',
+        'thinkingMode',
+        'voiceInputMode',
+        'screenCaptureMode',
+        'autoStopOnSilence',
+        'manualTopic',
+        'totalQuestionsCount',
+        'version',
+        'updatedAtClientMs',
+        'deviceId',
+        'updatedAt'
+      ];
+    }
+
+    function isValidSettingsData(data, userId) {
+      return isValidSyncMeta(data, userId)
+        && data.removeHamza is bool
+        && data.riddlesModeEnabled is bool
+        && data.useGoogleSearch is bool
+        && data.useLocalOcrForImages is bool
+        && data.thinkingMode is string
+        && data.thinkingMode in ['AUTO_SMART', 'FAST', 'MEDIUM', 'HIGH']
+        && data.voiceInputMode is string
+        && data.voiceInputMode in ['STT_FIRST', 'DIRECT_AUDIO']
+        && data.screenCaptureMode is string
+        && data.screenCaptureMode in ['ACCESSIBILITY_FIRST', 'ACCESSIBILITY_ONLY', 'MEDIA_PROJECTION_SINGLE_FRAME']
+        && data.autoStopOnSilence is bool
+        && data.manualTopic is string
+        && data.manualTopic.size() > 0
+        && data.manualTopic.size() <= 60
+        && data.totalQuestionsCount is int
+        && data.totalQuestionsCount >= 0
+        && data.totalQuestionsCount <= 1000000;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && settingId == 'default'
+        && incoming().keys().hasAll(allowedSettingsKeys())
+        && incoming().keys().hasOnly(allowedSettingsKeys())
+        && isValidSettingsData(incoming(), userId);
+      allow update: if isOwner(userId)
+        && settingId == 'default'
+        && incoming().keys().hasAll(allowedSettingsKeys())
+        && incoming().keys().hasOnly(allowedSettingsKeys())
+        && isValidSettingsData(incoming(), userId)
+        && isValidImmutableMetaOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(mutableSettingsKeys());
+      allow delete: if isOwner(userId) && isValidId(settingId);
+    }
+
+    // 2. Question History (with tombstones)
+    function allowedHistoryKeys() {
+      return [
+        'userId', 'topic', 'answer', 'heard', 'elapsedMs',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function mutableHistoryKeys() {
+      return [
+        'topic', 'answer', 'heard', 'elapsedMs',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'updatedAt'
+      ];
+    }
+
+    function isValidHistoryData(data, userId) {
+      return isValidSyncMeta(data, userId)
+        && data.topic is string && data.topic.size() <= 80
+        && data.answer is string && data.answer.size() <= 2000
+        && data.heard is string && data.heard.size() <= 2000
+        && data.elapsedMs is int && data.elapsedMs >= 0 && data.elapsedMs <= 300000
+        && data.deleted is bool;
+    }
+
+    match /users/{userId}/history/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedHistoryKeys())
+        && incoming().keys().hasOnly(allowedHistoryKeys())
+        && isValidHistoryData(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedHistoryKeys())
+        && incoming().keys().hasOnly(allowedHistoryKeys())
+        && isValidHistoryData(incoming(), userId)
+        && isValidImmutableMetaOnUpdate()
+        && !(existing().deleted == true && incoming().deleted == false)
+        && incoming().diff(existing()).affectedKeys().hasOnly(mutableHistoryKeys());
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    // 3. Learned Examples & Corrections (with tombstones)
+    function allowedExampleKeys() {
+      return [
+        'userId', 'heard', 'topic', 'answer', 'wrongAnswer', 'rejectedAnswers',
+        'correction', 'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function mutableExampleKeys() {
+      return [
+        'heard', 'topic', 'answer', 'wrongAnswer', 'rejectedAnswers',
+        'correction', 'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'updatedAt'
+      ];
+    }
+
+    function isValidExampleData(data, userId) {
+      return isValidSyncMeta(data, userId)
+        && data.heard is string && data.heard.size() <= 2000
+        && data.topic is string && data.topic.size() <= 80
+        && data.answer is string && data.answer.size() <= 2000
+        && data.wrongAnswer is string && data.wrongAnswer.size() <= 1000
+        && data.rejectedAnswers is list && data.rejectedAnswers.size() <= 20
+        && data.correction is bool
+        && data.deleted is bool;
+    }
+
+    match /users/{userId}/examples/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedExampleKeys())
+        && incoming().keys().hasOnly(allowedExampleKeys())
+        && isValidExampleData(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedExampleKeys())
+        && incoming().keys().hasOnly(allowedExampleKeys())
+        && isValidExampleData(incoming(), userId)
+        && isValidImmutableMetaOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(mutableExampleKeys());
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    // 4. Learned Topics (with tombstones)
+    function allowedTopicKeys() {
+      return [
+        'userId', 'name', 'patterns', 'hitCount', 'fromFile',
+        'description', 'answerFormat', 'letterRule',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function mutableTopicKeys() {
+      return [
+        'name', 'patterns', 'hitCount', 'fromFile',
+        'description', 'answerFormat', 'letterRule',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'updatedAt'
+      ];
+    }
+
+    function isValidTopicData(data, userId) {
+      return isValidSyncMeta(data, userId)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.patterns is list && data.patterns.size() <= 50
+        && data.hitCount is int && data.hitCount >= 0 && data.hitCount <= 1000000
+        && data.fromFile is bool
+        && data.description is string && data.description.size() <= 1000
+        && data.answerFormat is string && data.answerFormat.size() <= 400
+        && data.letterRule is string && data.letterRule.size() <= 400
+        && data.deleted is bool;
+    }
+
+    match /users/{userId}/topics/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedTopicKeys())
+        && incoming().keys().hasOnly(allowedTopicKeys())
+        && isValidTopicData(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(allowedTopicKeys())
+        && incoming().keys().hasOnly(allowedTopicKeys())
+        && isValidTopicData(incoming(), userId)
+        && isValidImmutableMetaOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(mutableTopicKeys());
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    // 5. Active Guide Pack (opt-in only, strictly size-bounded, no OCR/models/keys)
+    function allowedGuideKeys() {
+      return [
+        'userId', 'fileName', 'systemInstruction',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function mutableGuideKeys() {
+      return [
+        'fileName', 'systemInstruction',
+        'deleted', 'version', 'updatedAtClientMs', 'deviceId', 'updatedAt'
+      ];
+    }
+
+    function isValidGuideData(data, userId) {
+      return isValidSyncMeta(data, userId)
+        && data.fileName is string && data.fileName.size() <= 120
+        && data.systemInstruction is string && data.systemInstruction.size() <= 16000
+        && data.deleted is bool;
+    }
+
+    match /users/{userId}/guides/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && docId == 'active'
+        && incoming().keys().hasAll(allowedGuideKeys())
+        && incoming().keys().hasOnly(allowedGuideKeys())
+        && isValidGuideData(incoming(), userId);
+      allow update: if isOwner(userId)
+        && docId == 'active'
+        && incoming().keys().hasAll(allowedGuideKeys())
+        && incoming().keys().hasOnly(allowedGuideKeys())
+        && isValidGuideData(incoming(), userId)
+        && isValidImmutableMetaOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(mutableGuideKeys());
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+  }
+}

@@ -6,6 +6,9 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: istraq-release-${{ github.ref }}
   cancel-in-progress: false
@@ -17,6 +20,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Scan for exposed secrets
+        run: |
+          if grep -rnE --exclude='google-services.json' --exclude='.env.example' --exclude-dir=.git \
+            '(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |)PRIVATE KEY|AIza[0-9A-Za-z_-]{35})' app/src .github 2>/dev/null; then
+            echo "ERROR: Potential hardcoded secret detected."
+            exit 1
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -42,7 +53,9 @@ jobs:
             echo "ERROR: Required secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are missing."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          chmod 600 my-upload-key.jks
           EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
           if [ "$EFFECTIVE_ALIAS" != "upload" ]; then
             keytool -changealias \

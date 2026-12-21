@@ -32,22 +32,23 @@ class ApiKeyCipherStore(context: Context) {
 
     fun getAllKeys(): Map<AiProvider, String> = AiProvider.entries.associateWith { getApiKey(it) }
 
-    fun saveApiKey(provider: AiProvider, rawKey: String) {
+    fun saveApiKey(provider: AiProvider, rawKey: String): Boolean {
         val clean = rawKey.trim()
-        cache[provider] = clean
         if (clean.isEmpty()) {
-            securePrefs.edit().remove(prefKeyFor(provider)).apply()
-            return
+            cache[provider] = ""
+            return securePrefs.edit().remove(prefKeyFor(provider)).commit()
         }
-        val encrypted = encrypt(clean)
-        if (encrypted != null) {
-            securePrefs.edit().putString(prefKeyFor(provider), encrypted).apply()
+        val encrypted = encrypt(clean) ?: return false
+        val saved = securePrefs.edit().putString(prefKeyFor(provider), encrypted).commit()
+        if (saved) {
+            cache[provider] = clean
         }
+        return saved
     }
 
     fun clearAll() {
         cache.clear()
-        securePrefs.edit().clear().apply()
+        securePrefs.edit().clear().commit()
     }
 
     private fun readDecrypted(provider: AiProvider): String {
@@ -67,8 +68,11 @@ class ApiKeyCipherStore(context: Context) {
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
             VERSION_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            resetKeystoreEntry()
+            null
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed encrypting API key via AndroidKeyStore", t)
+            Log.e(TAG, "Failed encrypting API key (${t.javaClass.simpleName})")
             null
         }
     }
@@ -86,10 +90,25 @@ class ApiKeyCipherStore(context: Context) {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            resetKeystoreEntry()
+            null
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed decrypting API key", t)
+            Log.e(TAG, "Failed decrypting API key (${t.javaClass.simpleName})")
             null
         }
+    }
+
+    private fun resetKeystoreEntry() {
+        try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        } catch (_: Throwable) {
+            // Best-effort cleanup
+        }
+        clearAll()
     }
 
     private fun getOrCreateSecretKey(): SecretKey? {
@@ -111,7 +130,7 @@ class ApiKeyCipherStore(context: Context) {
             keyGen.init(spec)
             keyGen.generateKey()
         } catch (t: Throwable) {
-            Log.e(TAG, "AndroidKeyStore unavailable", t)
+            Log.e(TAG, "AndroidKeyStore unavailable (${t.javaClass.simpleName})")
             null
         }
     }

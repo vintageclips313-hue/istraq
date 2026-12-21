@@ -50,11 +50,26 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            IstraqTheme(darkTheme = true) {
+            var isDarkTheme by rememberSaveable { mutableStateOf(true) }
+            androidx.compose.runtime.SideEffect {
+                val style = if (isDarkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            IstraqTheme(darkTheme = isDarkTheme) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val fetchedModels by viewModel.fetchedModels.collectAsStateWithLifecycle()
                 val isFetchingModels by viewModel.isFetchingModels.collectAsStateWithLifecycle()
                 val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
+                val accountSessionState by viewModel.accountSessionState.collectAsStateWithLifecycle()
+                val isAccountBusy by viewModel.isAccountBusy.collectAsStateWithLifecycle()
+                val accountActionMessage by viewModel.accountActionMessage.collectAsStateWithLifecycle()
+                val requiresReauthForDelete by viewModel.requiresReauthForDelete.collectAsStateWithLifecycle()
+                val syncPreferences by viewModel.syncPreferences.collectAsStateWithLifecycle()
+                val syncUiState by viewModel.syncUiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 var pendingAutoStart by remember { mutableStateOf(false) }
@@ -373,6 +388,50 @@ class MainActivity : ComponentActivity() {
                         onClearHistory = { viewModel.clearHistoryAndResetContext() },
                         onCopyText = { text -> viewModel.copyTextToClipboard(text) },
                         onClearCrashLog = { viewModel.clearCrashLog() },
+                        accountBackendLabel = viewModel.accountBackendLabel,
+                        accountSessionState = accountSessionState,
+                        isGoogleSignInAvailable = viewModel.isGoogleSignInAvailable,
+                        isAccountBusy = isAccountBusy,
+                        accountActionMessage = accountActionMessage,
+                        requiresReauthForDelete = requiresReauthForDelete,
+                        syncPreferences = syncPreferences,
+                        syncUiState = syncUiState,
+                        onUpdateSyncPreferences = { updated -> viewModel.updateSyncPreferences(updated) },
+                        onSyncNow = {
+                            viewModel.syncNow { message ->
+                                scope.launch { snackbarHostState.showSnackbar(message) }
+                            }
+                        },
+                        onRestoreFromCloud = {
+                            viewModel.restoreFromCloud { message ->
+                                scope.launch { snackbarHostState.showSnackbar(message) }
+                            }
+                        },
+                        onSignInWithGoogle = {
+                            viewModel.signInWithGoogle(this@MainActivity) { message ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(message)
+                                }
+                            }
+                        },
+                        onSignOutAccount = {
+                            viewModel.signOutAccount { message ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(message)
+                                }
+                            }
+                        },
+                        onDeleteAccountAndAllData = {
+                            viewModel.deleteAccountAndAllData { message ->
+                                scope.launch { snackbarHostState.showSnackbar(message) }
+                            }
+                        },
+                        onReauthAndDeleteAccount = {
+                            viewModel.reauthenticateAndDeleteAccount(this@MainActivity) { message ->
+                                scope.launch { snackbarHostState.showSnackbar(message) }
+                            }
+                        },
+                        onDeleteAllLocalData = { viewModel.deleteAllLocalData() },
                         onFetchModels = { provider, key, baseUrl ->
                             viewModel.fetchModels(provider, key, baseUrl)
                         },
@@ -424,6 +483,8 @@ class MainActivity : ComponentActivity() {
                                 manualTopic = manualTopic,
                             )
                         },
+                        isDarkTheme = isDarkTheme,
+                        onToggleTheme = { isDarkTheme = !isDarkTheme },
                     )
                 }
             }

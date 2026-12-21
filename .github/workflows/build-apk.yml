@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: istraq-build-${{ github.ref }}
   cancel-in-progress: true
@@ -16,6 +19,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Scan for exposed secrets
+        run: |
+          if grep -rnE --exclude='google-services.json' --exclude='.env.example' --exclude-dir=.git \
+            '(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |)PRIVATE KEY|AIza[0-9A-Za-z_-]{35})' app/src .github 2>/dev/null; then
+            echo "ERROR: Potential hardcoded secret detected."
+            exit 1
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

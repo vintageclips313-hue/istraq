@@ -9,6 +9,14 @@ import com.example.data.ai.OpenAiCompatibleClient
 import com.example.data.ai.WhisperAndGeminiSttEngine
 import com.example.data.lexicon.ArabicLexiconRepositoryImpl
 import com.example.data.riddles.RiddleRulesRepository
+import com.example.data.account.AccountRepositoryImpl
+import com.example.data.account.CloudSyncEngine
+import com.example.data.account.FirebaseCredentialAuthBackend
+import com.example.data.account.UnconfiguredRemoteAuthBackend
+import com.example.data.account.UserSyncSettingsRepository
+import com.example.data.local.IstraqDatabase
+import com.example.data.security.SessionTokenCipherStore
+import com.example.domain.repository.AccountRepository
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -66,6 +74,21 @@ object AppContainer {
     lateinit var processVoiceQuestionUseCase: ProcessVoiceQuestionUseCase
         private set
 
+    lateinit var accountRepository: AccountRepository
+        private set
+
+    lateinit var accountRepositoryImpl: AccountRepositoryImpl
+        private set
+
+    var firebaseAuthBackend: FirebaseCredentialAuthBackend? = null
+        private set
+
+    var userSyncSettingsRepository: UserSyncSettingsRepository? = null
+        private set
+
+    var cloudSyncEngine: CloudSyncEngine? = null
+        private set
+
     fun ensureInitialized(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -83,6 +106,53 @@ object AppContainer {
             offlineSttChecker = OfflineArabicSttEngine(appCtx)
             val repo = PreferencesRepositoryImpl(appCtx)
             preferencesRepository = repo
+
+            val sessionTokenStore = SessionTokenCipherStore(appCtx)
+            val useFirebaseAuth = FirebaseCredentialAuthBackend.isAvailable(appCtx)
+            val settingsRepo = if (useFirebaseAuth) UserSyncSettingsRepository(appCtx) else null
+            userSyncSettingsRepository = settingsRepo
+            val syncEngine = if (useFirebaseAuth && settingsRepo != null) {
+                CloudSyncEngine(
+                    context = appCtx,
+                    dao = IstraqDatabase.getInstance(appCtx).istraqDao(),
+                    prefsRepo = repo,
+                    settingsRepo = settingsRepo,
+                )
+            } else {
+                null
+            }
+            cloudSyncEngine = syncEngine
+            val fbBackend = if (useFirebaseAuth && syncEngine != null) {
+                FirebaseCredentialAuthBackend(
+                    appContext = appCtx,
+                    onCloudWipe = { uid -> syncEngine.deleteAllUserCloudData(uid) },
+                )
+            } else {
+                null
+            }
+            firebaseAuthBackend = fbBackend
+            val selectedBackend = fbBackend ?: UnconfiguredRemoteAuthBackend()
+
+            val repoImpl = AccountRepositoryImpl(
+                backend = selectedBackend,
+                tokenStore = sessionTokenStore,
+                onLocalDataWipe = {
+                    val prefsCleared = repo.clearAllLocalData()
+                    runCatching { lexiconRepository.deleteLexicon() }
+                    runCatching { crashLogManager.clearCrashLog() }
+                    runCatching { sessionContextUseCase.resetSession() }
+                    prefsCleared
+                },
+                isCloudSessionPresent = {
+                    fbBackend?.currentAuthenticatedOutcome() != null
+                },
+            )
+            fbBackend?.currentAuthenticatedOutcome()?.let { active ->
+                repoImpl.restoreActiveSession(active)
+                syncEngine?.onSignedIn(active.user.userId)
+            }
+            accountRepositoryImpl = repoImpl
+            accountRepository = repoImpl
 
             val geminiClient = GeminiClient(sharedHttpClient, onAttemptLog = diagnosticLogger)
             val openAiClient = OpenAiCompatibleClient(sharedHttpClient, onAttemptLog = diagnosticLogger)

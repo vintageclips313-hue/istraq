@@ -1,5 +1,7 @@
 package com.example.domain.model
 
+import com.example.domain.security.SecurityRedactor
+
 /**
  * Maps raw technical/network/HTTP failures to concise, user-friendly Arabic messages,
  * while preserving the complete diagnostic details separately for the "نسخ الخطأ" action.
@@ -18,7 +20,7 @@ object UserErrorSanitizer {
         fallbackMessage: String = "تعذر إتمام الطلب، أعد المحاولة",
         elapsedMs: Long = -1L,
     ): SanitizedError {
-        val rawChain = collectThrowableChain(t)
+        val rawChain = SecurityRedactor.redact(collectThrowableChain(t))
         val details = buildString {
             if (providerLabel.isNotBlank()) append("المزود: $providerLabel\n")
             if (modelName.isNotBlank()) append("النموذج: $modelName\n")
@@ -39,7 +41,7 @@ object UserErrorSanitizer {
         modelName: String = "",
         elapsedMs: Long = -1L,
     ): SanitizedError {
-        val trimmedBody = responseBody.trim().take(600)
+        val trimmedBody = SecurityRedactor.truncateAndRedact(responseBody.trim(), maxChars = 600)
         val details = buildString {
             if (providerLabel.isNotBlank()) append("المزود: $providerLabel\n")
             if (modelName.isNotBlank()) append("النموذج: $modelName\n")

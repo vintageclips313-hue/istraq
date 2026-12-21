@@ -69,6 +69,7 @@ interface PreferencesRepository {
     fun deleteLearnedExample(id: String)
     fun mergeLearnedExamples(examples: List<LearnedExample>)
     fun clearLearnedExamples()
+    suspend fun clearAllLocalData(): Boolean = true
 }
 
 interface ArabicLexiconRepository {

@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.net.Uri
 import android.util.Log
 import com.example.domain.repository.OcrTextExtractor
+import com.example.domain.security.InputValidation
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,9 +41,14 @@ class ArabicOcrEngine(
         try {
             if (!tessDataDir.exists()) tessDataDir.mkdirs()
             val tempFile = File(tessDataDir, "ara.traineddata.tmp")
+            if (!InputValidation.ensureInsideDirectory(tessDataDir, tempFile) ||
+                !InputValidation.ensureInsideDirectory(tessDataDir, trainedDataFile)
+            ) {
+                return@withContext Result.failure(SecurityException("مسار ملف اللغة غير صالح"))
+            }
             appContext.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output, bufferSize = 32_768)
+                    InputValidation.copyStreamBounded(input, output, InputValidation.MAX_TRAINEDDATA_BYTES)
                 }
             } ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة ملف ara.traineddata"))
 

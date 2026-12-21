@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
+import com.example.domain.security.SecurityRedactor
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -26,7 +28,11 @@ class CrashLogManager(context: Context) {
     }
 
     fun recordNonFatal(tag: String, throwable: Throwable) {
-        Log.e(tag, "Captured non-fatal error", throwable)
+        if (BuildConfig.DEBUG) {
+            Log.e(tag, "Captured non-fatal error: ${SecurityRedactor.redact(throwable.message)}")
+        } else {
+            Log.e(tag, "Captured non-fatal error (${throwable.javaClass.simpleName})")
+        }
         runCatching {
             writeCrashReport("non-fatal/$tag", throwable, nonFatal = true)
         }
@@ -37,9 +43,11 @@ class CrashLogManager(context: Context) {
     }
 
     fun recordModelAttempt(entry: String) {
-        val clean = entry.trim()
+        val clean = SecurityRedactor.redact(entry.trim())
         if (clean.isEmpty()) return
-        Log.i("IstraqModelLog", clean)
+        if (BuildConfig.DEBUG) {
+            Log.i("IstraqModelLog", clean)
+        }
         runCatching {
             synchronized(LOCK) {
                 val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -82,10 +90,11 @@ class CrashLogManager(context: Context) {
     private fun writeCrashReport(source: String, throwable: Throwable, nonFatal: Boolean) {
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val kind = if (nonFatal) "خطأ مُلتقط ($source)" else "انهيار غير مُلتقط ($source)"
-        val trace = throwable.stackTraceToString().take(MAX_CRASH_CHARS)
+        val safeMsg = SecurityRedactor.redact(throwable.message.orEmpty())
+        val trace = SecurityRedactor.redact(throwable.stackTraceToString().take(MAX_CRASH_CHARS))
         val report = buildString {
             appendLine("[$timestamp] $kind")
-            appendLine("${throwable::class.java.name}: ${throwable.message.orEmpty()}")
+            appendLine("${throwable::class.java.name}: $safeMsg")
             appendLine("---")
             append(trace)
         }

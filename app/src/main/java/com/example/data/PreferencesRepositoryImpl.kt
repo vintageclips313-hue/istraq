@@ -19,10 +19,15 @@ import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.repository.PreferencesRepository
+import com.example.data.account.UserSyncSettings
+import com.example.domain.security.EndpointUrlValidator
+import com.example.domain.security.InputValidation
+import com.example.domain.sync.SyncPreferences
 import com.example.domain.usecase.LearnedMemoryJsonUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +59,9 @@ class PreferencesRepositoryImpl(
 
     @Volatile
     private var cachedGuideInstruction: String = ""
+
+    @Volatile
+    var onLocalChangeListener: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(PreferencesSnapshot())
     override val state: StateFlow<PreferencesSnapshot> = _state.asStateFlow()
@@ -182,14 +190,104 @@ class PreferencesRepositoryImpl(
         _state.value = buildSnapshotFromCache()
     }
 
+    fun getDeviceId(): String {
+        val existing = prefs.getString(KEY_SYNC_DEVICE_ID, null)?.trim().orEmpty()
+        if (existing.isNotEmpty()) return existing
+        val generated = "dev_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        prefs.edit().putString(KEY_SYNC_DEVICE_ID, generated).apply()
+        return generated
+    }
+
+    fun getSyncPreferences(): SyncPreferences = SyncPreferences(
+        syncEnabled = prefs.getBoolean(KEY_SYNC_ENABLED, false),
+        syncSettings = prefs.getBoolean(KEY_SYNC_SETTINGS, true),
+        syncHistory = prefs.getBoolean(KEY_SYNC_HISTORY, true),
+        syncExamples = prefs.getBoolean(KEY_SYNC_EXAMPLES, true),
+        syncTopics = prefs.getBoolean(KEY_SYNC_TOPICS, true),
+        syncGuides = prefs.getBoolean(KEY_SYNC_GUIDES, false),
+    )
+
+    fun setSyncPreferences(syncPrefs: SyncPreferences) {
+        prefs.edit()
+            .putBoolean(KEY_SYNC_ENABLED, syncPrefs.syncEnabled)
+            .putBoolean(KEY_SYNC_SETTINGS, syncPrefs.syncSettings)
+            .putBoolean(KEY_SYNC_HISTORY, syncPrefs.syncHistory)
+            .putBoolean(KEY_SYNC_EXAMPLES, syncPrefs.syncExamples)
+            .putBoolean(KEY_SYNC_TOPICS, syncPrefs.syncTopics)
+            .putBoolean(KEY_SYNC_GUIDES, syncPrefs.syncGuides)
+            .apply()
+    }
+
+    fun getLastSyncedUid(): String = prefs.getString(KEY_LAST_SYNCED_UID, "").orEmpty().trim()
+    fun setLastSyncedUid(uid: String) {
+        prefs.edit().putString(KEY_LAST_SYNCED_UID, uid.trim()).apply()
+    }
+
+    fun getLastSyncedAtMs(): Long = prefs.getLong(KEY_LAST_SYNCED_AT_MS, 0L)
+    fun setLastSyncedAtMs(ms: Long) {
+        prefs.edit().putLong(KEY_LAST_SYNCED_AT_MS, ms.coerceAtLeast(0L)).apply()
+    }
+
+    fun getSettingsSyncVersion(): Long = prefs.getLong(KEY_SETTINGS_SYNC_VERSION, 1L).coerceAtLeast(1L)
+    fun getSettingsUpdatedAtMs(): Long = prefs.getLong(KEY_SETTINGS_UPDATED_AT_MS, 0L).coerceAtLeast(0L)
+    fun getSettingsLastDeviceId(): String =
+        prefs.getString(KEY_SETTINGS_LAST_DEVICE_ID, null)?.trim().orEmpty().ifEmpty { getDeviceId() }
+    fun isSettingsSyncPending(): Boolean = prefs.getBoolean(KEY_SETTINGS_SYNC_PENDING, false)
+
+    fun markSettingsPending() {
+        val nextVer = getSettingsSyncVersion() + 1L
+        prefs.edit()
+            .putLong(KEY_SETTINGS_SYNC_VERSION, nextVer)
+            .putLong(KEY_SETTINGS_UPDATED_AT_MS, System.currentTimeMillis())
+            .putString(KEY_SETTINGS_LAST_DEVICE_ID, getDeviceId())
+            .putBoolean(KEY_SETTINGS_SYNC_PENDING, true)
+            .apply()
+    }
+
+    fun markSettingsSynced(expectedVersion: Long, appliedVersion: Long = expectedVersion) {
+        val current = getSettingsSyncVersion()
+        if (current == expectedVersion) {
+            prefs.edit()
+                .putLong(KEY_SETTINGS_SYNC_VERSION, maxOf(current, appliedVersion))
+                .putBoolean(KEY_SETTINGS_SYNC_PENDING, false)
+                .apply()
+        }
+    }
+
+    fun applyRemoteSettings(settings: UserSyncSettings) {
+        val safeDevice = settings.deviceId.trim().ifEmpty { "android" }.take(UserSyncSettings.MAX_DEVICE_ID_LEN)
+        prefs.edit()
+            .putBoolean(KEY_REMOVE_HAMZA, settings.removeHamza)
+            .putBoolean(KEY_RIDDLES_MODE_ENABLED, settings.riddlesModeEnabled)
+            .putBoolean(KEY_USE_GOOGLE_SEARCH, settings.useGoogleSearch)
+            .putBoolean(KEY_USE_LOCAL_OCR, settings.useLocalOcrForImages)
+            .putString(KEY_THINKING_MODE, UserSyncSettings.normalizeThinkingMode(settings.thinkingMode))
+            .putString(KEY_VOICE_INPUT_MODE, UserSyncSettings.normalizeVoiceInputMode(settings.voiceInputMode))
+            .putString(KEY_SCREEN_CAPTURE_MODE, UserSyncSettings.normalizeScreenCaptureMode(settings.screenCaptureMode))
+            .putBoolean(KEY_AUTO_STOP_SILENCE, settings.autoStopOnSilence)
+            .putString(KEY_MANUAL_TOPIC, settings.manualTopic.trim().ifEmpty { PreferencesSnapshot.MODE_AUTO }.take(UserSyncSettings.MAX_TOPIC_LEN))
+            .putLong(KEY_SETTINGS_SYNC_VERSION, settings.version.coerceAtLeast(1L))
+            .putLong(KEY_SETTINGS_UPDATED_AT_MS, settings.updatedAtClientMs.coerceAtLeast(0L))
+            .putString(KEY_SETTINGS_LAST_DEVICE_ID, safeDevice)
+            .putBoolean(KEY_SETTINGS_SYNC_PENDING, false)
+            .apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    private fun notifySyncSettingChanged() {
+        markSettingsPending()
+        _state.value = buildSnapshotFromCache()
+        onLocalChangeListener?.invoke()
+    }
+
     override fun setRemoveHamza(removeHamza: Boolean) {
         prefs.edit().putBoolean(KEY_REMOVE_HAMZA, removeHamza).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setRiddlesModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_RIDDLES_MODE_ENABLED, enabled).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setProviderTier(tier: ProviderTier) {
@@ -200,37 +298,37 @@ class PreferencesRepositoryImpl(
     override fun setManualTopic(topic: String) {
         val sanitized = topic.trim().ifEmpty { PreferencesSnapshot.MODE_AUTO }
         prefs.edit().putString(KEY_MANUAL_TOPIC, sanitized).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setUseGoogleSearch(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_USE_GOOGLE_SEARCH, enabled).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setThinkingMode(mode: ThinkingMode) {
         prefs.edit().putString(KEY_THINKING_MODE, mode.prefValue).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setAutoStopOnSilence(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_STOP_SILENCE, enabled).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setVoiceInputMode(mode: VoiceInputMode) {
         prefs.edit().putString(KEY_VOICE_INPUT_MODE, mode.prefValue).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setScreenCaptureMode(mode: ScreenCaptureMode) {
         prefs.edit().putString(KEY_SCREEN_CAPTURE_MODE, mode.prefValue).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setUseLocalOcrForImages(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_USE_LOCAL_OCR, enabled).apply()
-        _state.value = buildSnapshotFromCache()
+        notifySyncSettingChanged()
     }
 
     override fun setShowScreenshotInPill(enabled: Boolean) {
@@ -262,12 +360,25 @@ class PreferencesRepositoryImpl(
         customBaseUrl: String,
     ) {
         keyCipherStore.saveApiKey(provider, apiKey)
-        val cleanModel = modelName.trim().ifEmpty { provider.defaultModel }
+        val rawModel = modelName.trim()
+        val cleanModel = InputValidation.sanitizeModelName(rawModel).ifEmpty { provider.defaultModel }
         val editor = prefs.edit()
             .putString(KEY_SELECTED_PROVIDER, provider.prefValue)
             .putString(keyForProviderModel(provider), cleanModel)
         if (provider == AiProvider.CUSTOM) {
-            editor.putString(KEY_CUSTOM_BASE_URL, customBaseUrl.trim())
+            val trimmedUrl = customBaseUrl.trim()
+            val safeUrl = if (trimmedUrl.isEmpty()) {
+                ""
+            } else {
+                when (val check = EndpointUrlValidator.validateHttpsEndpoint(trimmedUrl)) {
+                    is EndpointUrlValidator.Result.Valid -> check.normalizedUrl
+                    is EndpointUrlValidator.Result.Invalid -> {
+                        Log.w(TAG, "Rejected unsafe custom base URL: ${check.arabicReason}")
+                        ""
+                    }
+                }
+            }
+            editor.putString(KEY_CUSTOM_BASE_URL, safeUrl)
         }
         editor.apply()
         _state.value = buildSnapshotFromCache()
@@ -275,29 +386,40 @@ class PreferencesRepositoryImpl(
 
     override fun addHistoryItem(item: HistoryItem) {
         if (item.answer.isBlank()) return
+        val now = System.currentTimeMillis()
         cachedHistory = (listOf(item) + cachedHistory).take(PreferencesSnapshot.MAX_HISTORY)
         _state.value = buildSnapshotFromCache()
         ioScope.launch {
             runCatching {
                 dao.insertHistory(
                     HistoryEntity(
+                        remoteId = HistoryEntity.newRemoteId(),
                         topic = item.topic,
                         answer = item.answer,
                         elapsedMs = item.elapsedMs,
                         heard = item.heard,
-                        timestamp = System.currentTimeMillis(),
+                        timestamp = now,
+                        updatedAt = now,
+                        isDeleted = false,
+                        syncVersion = 1L,
+                        syncPending = true,
                     )
                 )
-                dao.trimHistory(PreferencesSnapshot.MAX_HISTORY)
+                dao.softTrimHistory(PreferencesSnapshot.MAX_HISTORY, now)
+                onLocalChangeListener?.invoke()
             }
         }
     }
 
     override fun clearHistory() {
+        val now = System.currentTimeMillis()
         cachedHistory = emptyList()
         _state.value = buildSnapshotFromCache()
         ioScope.launch {
-            runCatching { dao.clearHistory() }
+            runCatching {
+                dao.softClearHistory(now)
+                onLocalChangeListener?.invoke()
+            }
         }
     }
 
@@ -346,15 +468,30 @@ class PreferencesRepositoryImpl(
 
         ioScope.launch {
             runCatching {
+                val now = System.currentTimeMillis()
+                val versionedTopics = incomingEntities.map { entity ->
+                    val prevVer = dao.getTopicByName(entity.name)?.syncVersion ?: 0L
+                    entity.copy(
+                        updatedAt = now,
+                        isDeleted = false,
+                        syncVersion = prevVer + 1L,
+                        syncPending = true,
+                    )
+                }
                 dao.replaceGuidePack(
-                    topics = incomingEntities,
+                    topics = versionedTopics,
                     guide = GuidePackEntity(
                         id = GuidePackEntity.ACTIVE_GUIDE_ID,
                         fileName = cleanFile,
                         systemInstruction = cleanInstr,
-                        updatedAt = System.currentTimeMillis(),
+                        updatedAt = now,
+                        isDeleted = false,
+                        syncVersion = (dao.getActiveGuideIncludingDeleted()?.syncVersion ?: 0L) + 1L,
+                        syncPending = true,
                     ),
+                    nowMs = now,
                 )
+                onLocalChangeListener?.invoke()
             }
         }
     }
@@ -388,18 +525,34 @@ class PreferencesRepositoryImpl(
         _state.value = buildSnapshotFromCache()
 
         ioScope.launch {
-            runCatching { dao.upsertTopic(LearnedTopicEntity.fromDomain(updatedTopic)) }
+            runCatching {
+                val prevVer = dao.getTopicByName(cleanName)?.syncVersion ?: 0L
+                dao.upsertTopic(
+                    LearnedTopicEntity.fromDomain(
+                        topic = updatedTopic,
+                        updatedAt = System.currentTimeMillis(),
+                        isDeleted = false,
+                        syncVersion = prevVer + 1L,
+                        syncPending = true,
+                    )
+                )
+                onLocalChangeListener?.invoke()
+            }
         }
     }
 
     override fun clearLearnedTopics() {
+        val now = System.currentTimeMillis()
         cachedTopics = emptyList()
         cachedFileName = ""
         cachedGuideInstruction = ""
         prefs.edit().putString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO).apply()
         _state.value = buildSnapshotFromCache()
         ioScope.launch {
-            runCatching { dao.clearGuideAndTopics() }
+            runCatching {
+                dao.clearGuideAndTopics(now)
+                onLocalChangeListener?.invoke()
+            }
         }
     }
 
@@ -428,8 +581,19 @@ class PreferencesRepositoryImpl(
 
         ioScope.launch {
             runCatching {
-                dao.deleteDuplicateExamples(enrichedExample.heard, enrichedExample.topic, enrichedExample.id)
-                dao.upsertExample(LearnedExampleEntity.fromDomain(enrichedExample))
+                val now = System.currentTimeMillis()
+                dao.softDeleteDuplicateExamples(enrichedExample.heard, enrichedExample.topic, enrichedExample.id, now)
+                val prevVer = dao.getExampleById(enrichedExample.id)?.syncVersion ?: 0L
+                dao.upsertExample(
+                    LearnedExampleEntity.fromDomain(
+                        example = enrichedExample,
+                        updatedAt = now,
+                        isDeleted = false,
+                        syncVersion = prevVer + 1L,
+                        syncPending = true,
+                    )
+                )
+                onLocalChangeListener?.invoke()
             }
         }
     }
@@ -447,15 +611,31 @@ class PreferencesRepositoryImpl(
         _state.value = buildSnapshotFromCache()
 
         ioScope.launch {
-            runCatching { dao.upsertExample(LearnedExampleEntity.fromDomain(example)) }
+            runCatching {
+                val prevVer = dao.getExampleById(example.id)?.syncVersion ?: 0L
+                dao.upsertExample(
+                    LearnedExampleEntity.fromDomain(
+                        example = example,
+                        updatedAt = System.currentTimeMillis(),
+                        isDeleted = false,
+                        syncVersion = prevVer + 1L,
+                        syncPending = true,
+                    )
+                )
+                onLocalChangeListener?.invoke()
+            }
         }
     }
 
     override fun deleteLearnedExample(id: String) {
+        val now = System.currentTimeMillis()
         cachedExamples = cachedExamples.filterNot { it.id == id }
         _state.value = buildSnapshotFromCache()
         ioScope.launch {
-            runCatching { dao.deleteExampleById(id) }
+            runCatching {
+                dao.softDeleteExampleById(id, now)
+                onLocalChangeListener?.invoke()
+            }
         }
     }
 
@@ -485,17 +665,53 @@ class PreferencesRepositoryImpl(
 
         ioScope.launch {
             runCatching {
-                dao.clearExamples()
-                dao.upsertExamples(sorted.map { LearnedExampleEntity.fromDomain(it) })
+                val now = System.currentTimeMillis()
+                sorted.forEach { ex ->
+                    dao.softDeleteDuplicateExamples(ex.heard, ex.topic, ex.id, now)
+                }
+                dao.upsertExamples(
+                    sorted.map { ex ->
+                        val prevVer = dao.getExampleById(ex.id)?.syncVersion ?: 0L
+                        LearnedExampleEntity.fromDomain(
+                            example = ex,
+                            updatedAt = now,
+                            isDeleted = false,
+                            syncVersion = prevVer + 1L,
+                            syncPending = true,
+                        )
+                    }
+                )
+                onLocalChangeListener?.invoke()
             }
         }
     }
 
     override fun clearLearnedExamples() {
+        val now = System.currentTimeMillis()
         cachedExamples = emptyList()
         _state.value = buildSnapshotFromCache()
         ioScope.launch {
-            runCatching { dao.clearExamples() }
+            runCatching {
+                dao.softDeleteAllExamples(now)
+                onLocalChangeListener?.invoke()
+            }
+        }
+    }
+
+    override suspend fun clearAllLocalData(): Boolean {
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                dao.clearAllUserData()
+                keyCipherStore.clearAll()
+                cachedHistory = emptyList()
+                cachedTopics = emptyList()
+                cachedExamples = emptyList()
+                cachedFileName = ""
+                cachedGuideInstruction = ""
+                prefs.edit().clear().commit()
+                _state.value = buildSnapshotFromCache()
+                true
+            }.getOrDefault(false)
         }
     }
 
@@ -631,6 +847,19 @@ class PreferencesRepositoryImpl(
         private const val KEY_LEARNED_EXAMPLES = "learned_examples"
         private const val KEY_IMPORTED_FILE_NAME = "imported_file_name"
         private const val KEY_IMPORTED_INSTRUCTION = "imported_guide_instruction"
+        private const val KEY_SYNC_DEVICE_ID = "sync_device_id"
+        private const val KEY_SYNC_ENABLED = "sync_enabled"
+        private const val KEY_SYNC_SETTINGS = "sync_settings"
+        private const val KEY_SYNC_HISTORY = "sync_history"
+        private const val KEY_SYNC_EXAMPLES = "sync_examples"
+        private const val KEY_SYNC_TOPICS = "sync_topics"
+        private const val KEY_SYNC_GUIDES = "sync_guides"
+        private const val KEY_LAST_SYNCED_UID = "last_synced_uid"
+        private const val KEY_LAST_SYNCED_AT_MS = "last_synced_at_ms"
+        private const val KEY_SETTINGS_SYNC_VERSION = "settings_sync_version"
+        private const val KEY_SETTINGS_UPDATED_AT_MS = "settings_updated_at_ms"
+        private const val KEY_SETTINGS_LAST_DEVICE_ID = "settings_last_device_id"
+        private const val KEY_SETTINGS_SYNC_PENDING = "settings_sync_pending"
         private const val MAX_LEARNED_TOPICS = 60
     }
 }

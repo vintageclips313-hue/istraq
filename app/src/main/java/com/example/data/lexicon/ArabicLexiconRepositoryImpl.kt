@@ -9,6 +9,7 @@ import com.example.domain.model.LetterConstraintKind
 import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.LexiconStatus
 import com.example.domain.repository.ArabicLexiconRepository
+import com.example.domain.security.InputValidation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,11 +64,16 @@ class ArabicLexiconRepositoryImpl(
         val parentDir = lexiconFile.parentFile ?: context.applicationContext.filesDir
         if (!parentDir.exists()) parentDir.mkdirs()
         val tempFile = File(parentDir, "arabic_lexicon_import_tmp.db")
+        if (!InputValidation.ensureInsideDirectory(parentDir, tempFile) ||
+            !InputValidation.ensureInsideDirectory(parentDir, lexiconFile)
+        ) {
+            return@withContext Result.failure(SecurityException("مسار ملف المعجم غير صالح"))
+        }
 
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 16_384)
+                    InputValidation.copyStreamBounded(input, output, InputValidation.MAX_LEXICON_DB_BYTES)
                 }
             } ?: return@withContext Result.failure(IllegalStateException("تعذر فتح ملف المعجم المختار"))
 
@@ -89,7 +95,7 @@ class ArabicLexiconRepositoryImpl(
                 tempFile.delete()
             }
 
-            val cleanName = fileName.trim().ifBlank { "arabic_lexicon.db" }
+            val cleanName = InputValidation.sanitizeDisplayFileName(fileName, "arabic_lexicon.db")
             prefs.edit()
                 .putString(KEY_LEXICON_FILE_NAME, cleanName)
                 .putInt(KEY_LEXICON_WORD_COUNT, inspection.wordCount)

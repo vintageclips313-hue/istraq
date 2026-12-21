@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "UserSyncSettings": {
+      "title": "UserSyncSettings",
+      "type": "object",
+      "description": "Strict per-user synced preferences with versioned conflict metadata. Never stores API keys, tokens, emails, or logs.",
+      "properties": {
+        "userId": { "type": "string" },
+        "removeHamza": { "type": "boolean" },
+        "riddlesModeEnabled": { "type": "boolean" },
+        "useGoogleSearch": { "type": "boolean" },
+        "useLocalOcrForImages": { "type": "boolean" },
+        "thinkingMode": { "type": "string", "enum": ["AUTO_SMART", "FAST", "MEDIUM", "HIGH"] },
+        "voiceInputMode": { "type": "string", "enum": ["STT_FIRST", "DIRECT_AUDIO"] },
+        "screenCaptureMode": { "type": "string", "enum": ["ACCESSIBILITY_FIRST", "ACCESSIBILITY_ONLY", "MEDIA_PROJECTION_SINGLE_FRAME"] },
+        "autoStopOnSilence": { "type": "boolean" },
+        "manualTopic": { "type": "string", "maxLength": 60 },
+        "totalQuestionsCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAtClientMs": { "type": "integer", "minimum": 0 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SyncedHistoryItem": {
+      "title": "SyncedHistoryItem",
+      "type": "object",
+      "description": "Synced question history record with tombstone deletion.",
+      "properties": {
+        "userId": { "type": "string" },
+        "topic": { "type": "string", "maxLength": 80 },
+        "answer": { "type": "string", "maxLength": 2000 },
+        "heard": { "type": "string", "maxLength": 2000 },
+        "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 300000 },
+        "deleted": { "type": "boolean" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAtClientMs": { "type": "integer", "minimum": 0 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SyncedLearnedExample": {
+      "title": "SyncedLearnedExample",
+      "type": "object",
+      "description": "Synced learned example or correction with tombstone deletion.",
+      "properties": {
+        "userId": { "type": "string" },
+        "heard": { "type": "string", "maxLength": 2000 },
+        "topic": { "type": "string", "maxLength": 80 },
+        "answer": { "type": "string", "maxLength": 2000 },
+        "wrongAnswer": { "type": "string", "maxLength": 1000 },
+        "rejectedAnswers": { "type": "array", "maxItems": 20 },
+        "correction": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAtClientMs": { "type": "integer", "minimum": 0 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SyncedLearnedTopic": {
+      "title": "SyncedLearnedTopic",
+      "type": "object",
+      "description": "Synced learned question topic with tombstone deletion.",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string", "maxLength": 80 },
+        "patterns": { "type": "array", "maxItems": 50 },
+        "hitCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "fromFile": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "answerFormat": { "type": "string", "maxLength": 400 },
+        "letterRule": { "type": "string", "maxLength": 400 },
+        "deleted": { "type": "boolean" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAtClientMs": { "type": "integer", "minimum": 0 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SyncedGuidePack": {
+      "title": "SyncedGuidePack",
+      "type": "object",
+      "description": "Opt-in synced active guide pack metadata/instructions (bounded <= 16KB). Never stores OCR files or models.",
+      "properties": {
+        "userId": { "type": "string" },
+        "fileName": { "type": "string", "maxLength": 120 },
+        "systemInstruction": { "type": "string", "maxLength": 16000 },
+        "deleted": { "type": "boolean" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAtClientMs": { "type": "integer", "minimum": 0 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": { "schema": "UserSyncSettings" },
+    "/users/{userId}/history/{docId}": { "schema": "SyncedHistoryItem" },
+    "/users/{userId}/examples/{docId}": { "schema": "SyncedLearnedExample" },
+    "/users/{userId}/topics/{docId}": { "schema": "SyncedLearnedTopic" },
+    "/users/{userId}/guides/{docId}": { "schema": "SyncedGuidePack" }
+  }
+}

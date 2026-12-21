@@ -6,6 +6,9 @@ import android.util.Log
 import com.example.domain.model.AiProvider
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
+import com.example.domain.security.InputValidation
+import com.example.domain.security.RequestRateLimiter
+import com.example.domain.security.SecurityRedactor
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,6 +19,7 @@ import org.json.JSONObject
 class AnthropicClient(
     private val httpClient: OkHttpClient,
     private val onAttemptLog: ((String) -> Unit)? = null,
+    private val rateLimiter: RequestRateLimiter = RequestRateLimiter(maxRequests = 30, windowMs = 60_000L),
 ) : AiProviderClient {
 
     override suspend fun generate(
@@ -29,9 +33,13 @@ class AnthropicClient(
         val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
         val attemptStart = SystemClock.elapsedRealtime()
         val apiKey = config.apiKey.trim()
-        val modelName = config.modelName.trim().ifEmpty { AiProvider.ANTHROPIC.defaultModel }
+        val modelName = InputValidation.sanitizeModelName(config.modelName).ifEmpty { AiProvider.ANTHROPIC.defaultModel }
         if (apiKey.isEmpty()) {
             return VoiceQueryResult("يرجى إدخال مفتاح Anthropic API", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
+        }
+        if (!rateLimiter.tryAcquire()) {
+            val waitSec = ((rateLimiter.retryAfterMs() + 999L) / 1000L).coerceAtLeast(1L)
+            return VoiceQueryResult("تم بلوغ حد الطلبات المحلي مؤقتاً، أعد المحاولة بعد $waitSec ثانية", "تنبيه", elapsedMs = 0L, isError = true, modelUsed = modelName)
         }
 
         val contentArr = JSONArray()
@@ -95,7 +103,7 @@ class AnthropicClient(
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
                     val raw = respBody?.string().orEmpty()
-                    Log.e(TAG, "Anthropic HTTP ${resp.code}: $raw")
+                    Log.e(TAG, "Anthropic HTTP ${resp.code}: ${SecurityRedactor.truncateAndRedact(raw, 240)}")
                     onAttemptLog?.invoke("Anthropic: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
                     val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                         SystemClock.elapsedRealtime() - effectiveStartMs
@@ -162,7 +170,7 @@ class AnthropicClient(
         } catch (t: Throwable) {
             val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
             onAttemptLog?.invoke("Anthropic: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
-            Log.e(TAG, "Anthropic error", t)
+            Log.e(TAG, "Anthropic error (${t.javaClass.simpleName})")
             val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                 SystemClock.elapsedRealtime() - effectiveStartMs
             )

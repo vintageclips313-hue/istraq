@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -30,21 +31,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -78,6 +81,18 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.AiProvider
 import com.example.domain.model.ProviderTier
+import com.example.ui.components.IstraqCard
+import com.example.ui.components.IstraqFeedbackBanner
+import com.example.ui.components.IstraqIconBadge
+import com.example.ui.components.IstraqPrimaryButton
+import com.example.ui.components.IstraqProviderSummaryCard
+import com.example.ui.components.IstraqSecondaryButton
+import com.example.ui.components.IstraqStatusPill
+import com.example.ui.components.IstraqTone
+import com.example.ui.components.IstraqTrustNote
+import com.example.ui.theme.IstraqRadius
+import com.example.ui.theme.IstraqSpacing
+import com.example.ui.theme.IstraqTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -89,6 +104,7 @@ fun OnboardingScreen(
     onSaveProviderConfig: (ProviderTier, AiProvider, String, String) -> Unit,
     onFinish: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     var currentStep by rememberSaveable { mutableIntStateOf(1) }
     var selectedTier by rememberSaveable(uiState.providerTier) { mutableStateOf(uiState.providerTier) }
     var selectedProvider by remember(uiState.selectedProvider) { mutableStateOf(uiState.selectedProvider) }
@@ -106,7 +122,7 @@ fun OnboardingScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = c.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         ) { innerPadding ->
@@ -119,10 +135,10 @@ fun OnboardingScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 560.dp)
-                        .padding(horizontal = 21.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                        .widthIn(max = IstraqSpacing.maxContentWidth)
+                        .padding(horizontal = IstraqSpacing.screenHorizontal, vertical = 14.dp),
                 ) {
+                    // Progress header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -137,23 +153,23 @@ fun OnboardingScreen(
                                 val completed = step < currentStep
                                 Box(
                                     modifier = Modifier
-                                        .height(8.dp)
-                                        .width(if (active) 28.dp else 12.dp)
+                                        .height(6.dp)
+                                        .width(if (active) 28.dp else 10.dp)
                                         .clip(CircleShape)
                                         .background(
                                             when {
-                                                active -> MaterialTheme.colorScheme.primary
-                                                completed -> MaterialTheme.colorScheme.secondary
-                                                else -> MaterialTheme.colorScheme.outline
+                                                active -> c.gold
+                                                completed -> c.success
+                                                else -> c.hairlineStrong
                                             }
-                                        )
+                                        ),
                                 )
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "$currentStep / 3",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = c.textSecondary,
                             )
                         }
 
@@ -163,8 +179,8 @@ fun OnboardingScreen(
                         ) {
                             Text(
                                 text = "تجاوز",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                color = c.gold,
                             )
                         }
                     }
@@ -178,7 +194,9 @@ fun OnboardingScreen(
                     ) {
                         AnimatedContent(
                             targetState = currentStep,
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            transitionSpec = {
+                                fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                            },
                             label = "onboarding_step_transition",
                         ) { step ->
                             when (step) {
@@ -192,9 +210,7 @@ fun OnboardingScreen(
                                     apiKeyInput = apiKeyInput,
                                     customBaseUrlInput = customBaseUrlInput,
                                     showKey = showKey,
-                                    onSelectTier = { tier ->
-                                        selectedTier = tier
-                                    },
+                                    onSelectTier = { selectedTier = it },
                                     onSelectProvider = { provider ->
                                         selectedProvider = provider
                                         apiKeyInput = uiState.providerApiKeys[provider].orEmpty()
@@ -207,21 +223,15 @@ fun OnboardingScreen(
                                         val pasted = onReadClipboard().trim()
                                         if (pasted.isNotEmpty()) {
                                             apiKeyInput = pasted
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("تم اللصق")
-                                            }
+                                            scope.launch { snackbarHostState.showSnackbar("تم اللصق") }
                                         } else {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("الحافظة فارغة")
-                                            }
+                                            scope.launch { snackbarHostState.showSnackbar("الحافظة فارغة") }
                                         }
                                     },
                                     onSaveAndContinue = {
                                         val clean = apiKeyInput.trim()
                                         if (clean.isEmpty()) {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("أدخل المفتاح أو اضغط تخطي")
-                                            }
+                                            scope.launch { snackbarHostState.showSnackbar("أدخل المفتاح أو اضغط تخطي") }
                                         } else {
                                             onSaveProviderConfig(
                                                 selectedTier,
@@ -254,77 +264,89 @@ fun OnboardingScreen(
 private fun OnboardingWelcomeStep(
     onNext: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 20.dp),
+            .padding(vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Image(
             painter = painterResource(id = R.drawable.istraq_wordmark_transparent),
             contentDescription = stringResource(R.string.app_name),
             contentScale = ContentScale.Fit,
             modifier = Modifier
-                .fillMaxWidth(0.68f)
-                .height(92.dp),
+                .fillMaxWidth(0.64f)
+                .height(84.dp),
         )
 
-        Text(
-            text = "مرحباً بك في استراق",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-        )
-
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "مساعد صوتي وبصري فوري",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    text = "اسأل بصوتك أو التقط الشاشة بضغطة واحدة للحصول على أقصر إجابة مباشرة مع النسخ التلقائي والتعلّم من تصحيحاتك.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        Button(
-            onClick = onNext,
-            shape = MaterialTheme.shapes.medium,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .testTag("onboarding_next_step_1"),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "التالي",
-                style = MaterialTheme.typography.labelLarge,
+                text = "إجابة سريعة، دون تشويش",
+                style = MaterialTheme.typography.headlineMedium,
+                color = c.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "مساعدك الصوتي والبصري العائم المصمّم للغة العربية بسرعة ودقة عالية.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = c.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        IstraqCard {
+            OnboardingPillarRow(
+                icon = Icons.Outlined.GraphicEq,
+                title = "اسأل بصوتك فوراً",
+                subtitle = "اضغط الكبسولة العائمة واحصل على أقصر إجابة مباشرة مع نسخ تلقائي.",
+            )
+            OnboardingPillarRow(
+                icon = Icons.Outlined.PhotoCamera,
+                title = "تحليل لقطة الشاشة",
+                subtitle = "التقط أي سؤال أو صورة من الشاشة، ثم ناقش الإجابة صوتياً أو نصياً.",
+            )
+            OnboardingPillarRow(
+                icon = Icons.Outlined.Lock,
+                title = "محلي وآمن بالكامل",
+                subtitle = "تعمل جميع الميزات دون تسجيل دخول، ومفاتيحك مشفّرة داخل جهازك.",
+            )
+        }
+
+        IstraqPrimaryButton(
+            text = "متابعة الإعداد",
+            onClick = onNext,
+            modifier = Modifier.testTag("onboarding_next_step_1"),
+        )
+    }
+}
+
+@Composable
+private fun OnboardingPillarRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+) {
+    val c = IstraqTheme.colors
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        IstraqIconBadge(icon = icon, tone = IstraqTone.GOLD, size = 40.dp, iconSize = 20.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = c.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.textSecondary,
             )
         }
     }
@@ -348,6 +370,7 @@ private fun OnboardingApiKeyStep(
     onSaveAndContinue: () -> Unit,
     onSkipStep: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -356,96 +379,96 @@ private fun OnboardingApiKeyStep(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Key,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(26.dp),
-            )
-            Text(
-                text = "إعداد المزوّد والمفتاح",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            IstraqIconBadge(icon = Icons.Outlined.Key, tone = IstraqTone.GOLD, size = 44.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "اختر المزوّد والمفتاح",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.textPrimary,
+                )
+                Text(
+                    text = "يمكنك تغييره أو إضافة مزوّد آخر لاحقاً من الإعدادات.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+            }
         }
 
-        // Clean 2-button tier choice: مجاني / مدفوع
-        Row(
+        // Segmented Tier Switch
+        Surface(
+            shape = RoundedCornerShape(IstraqRadius.control),
+            color = c.surfaceSoft,
+            border = BorderStroke(1.dp, c.hairline),
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ProviderTier.entries.forEach { tier ->
-                val selected = selectedTier == tier
-                Surface(
-                    onClick = { onSelectTier(tier) },
-                    shape = MaterialTheme.shapes.small,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("onboarding_tier_${tier.prefValue.lowercase()}"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = tier.labelAr,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                        )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ProviderTier.entries.forEach { tier ->
+                    val selected = selectedTier == tier
+                    Surface(
+                        onClick = { onSelectTier(tier) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) c.gold else c.surfaceSoft,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("onboarding_tier_${tier.prefValue.lowercase()}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = tier.labelAr,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) c.onGold else c.textPrimary,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Free tier Gemini suggestion
         if (selectedTier == ProviderTier.FREE) {
             Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(IstraqRadius.control),
+                color = c.goldSoft,
+                border = BorderStroke(1.dp, c.goldBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "ابدأ بـ Gemini مجاناً",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    OutlinedButton(
-                        onClick = onOpenBrowser,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("onboarding_open_aistudio_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "احصل على مفتاح",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "نوصي بـ Gemini للبداية",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            color = c.gold,
+                        )
+                        Text(
+                            text = "باقة مجانية تدعم الصوت، الصور، والبحث",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    IstraqSecondaryButton(
+                        text = "احصل عليه",
+                        icon = Icons.Outlined.OpenInBrowser,
+                        onClick = onOpenBrowser,
+                        modifier = Modifier.testTag("onboarding_open_aistudio_button"),
+                    )
                 }
             }
         }
 
-        // All providers shown with clear free-tier badge
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -462,90 +485,75 @@ private fun OnboardingApiKeyStep(
             }
         }
 
-        // Key & optional Custom Base URL card
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (selectedProvider == AiProvider.CUSTOM) {
-                    OutlinedTextField(
-                        value = customBaseUrlInput,
-                        onValueChange = onCustomBaseUrlChange,
-                        label = { Text("Base URL") },
-                        placeholder = { Text("https://example.com/v1") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("onboarding_custom_url_input"),
-                    )
-                }
+        IstraqProviderSummaryCard(provider = selectedProvider)
 
+        IstraqCard {
+            if (selectedProvider == AiProvider.CUSTOM) {
                 OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = onApiKeyChange,
-                    label = { Text("مفتاح ${selectedProvider.displayNameAr}") },
-                    placeholder = { Text(if (selectedProvider == AiProvider.GEMINI) "AIza..." else "API Key") },
+                    value = customBaseUrlInput,
+                    onValueChange = onCustomBaseUrlChange,
+                    label = { Text("Base URL") },
+                    placeholder = { Text("https://example.com/v1") },
                     singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = onToggleShowKey) {
-                            Icon(
-                                imageVector = if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (showKey) "إخفاء" else "إظهار",
-                            )
-                        }
-                    },
+                    shape = RoundedCornerShape(IstraqRadius.control),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = c.gold,
+                        unfocusedBorderColor = c.hairlineStrong,
+                        focusedLabelColor = c.gold,
+                        cursorColor = c.gold,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("onboarding_api_key_input"),
+                        .testTag("onboarding_custom_url_input"),
                 )
-
-                OutlinedButton(
-                    onClick = onPasteFromClipboard,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("onboarding_paste_clipboard_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "لصق",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
             }
-        }
 
-        Button(
-            onClick = onSaveAndContinue,
-            shape = MaterialTheme.shapes.medium,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .testTag("onboarding_save_key_button"),
-        ) {
-            Text(
-                text = "حفظ ومتابعة",
-                style = MaterialTheme.typography.labelLarge,
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = onApiKeyChange,
+                label = { Text("مفتاح ${selectedProvider.displayNameAr}") },
+                placeholder = { Text(if (selectedProvider == AiProvider.GEMINI) "AIza..." else "API Key") },
+                singleLine = true,
+                shape = RoundedCornerShape(IstraqRadius.control),
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = onToggleShowKey) {
+                        Icon(
+                            imageVector = if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showKey) "إخفاء" else "إظهار",
+                        )
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = c.gold,
+                    unfocusedBorderColor = c.hairlineStrong,
+                    focusedLabelColor = c.gold,
+                    cursorColor = c.gold,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("onboarding_api_key_input"),
+            )
+
+            IstraqSecondaryButton(
+                text = "لصق من الحافظة",
+                icon = Icons.Outlined.ContentPaste,
+                onClick = onPasteFromClipboard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("onboarding_paste_clipboard_button"),
+            )
+
+            IstraqTrustNote(
+                text = "يُشفّر مفتاحك محلياً عبر Android Keystore ولا يُرسل أو يُزامَن مع السحابة إطلاقاً.",
             )
         }
+
+        IstraqPrimaryButton(
+            text = "حفظ ومتابعة",
+            onClick = onSaveAndContinue,
+            modifier = Modifier.testTag("onboarding_save_key_button"),
+        )
 
         TextButton(
             onClick = onSkipStep,
@@ -555,9 +563,9 @@ private fun OnboardingApiKeyStep(
                 .testTag("onboarding_skip_step_2_button"),
         ) {
             Text(
-                text = "تخطي",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "تخطي وإضافة المفتاح لاحقاً",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.textSecondary,
             )
         }
     }
@@ -571,14 +579,12 @@ fun ProviderSelectionChip(
     testTag: String,
     onClick: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     Surface(
         onClick = onClick,
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        ),
+        shape = RoundedCornerShape(IstraqRadius.control),
+        color = if (selected) c.goldSoft else c.surface,
+        border = BorderStroke(1.dp, if (selected) c.gold else c.hairline),
         modifier = Modifier
             .height(48.dp)
             .testTag(testTag),
@@ -591,23 +597,23 @@ fun ProviderSelectionChip(
             Text(
                 text = provider.displayNameAr,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) c.gold else c.textPrimary,
                 maxLines = 1,
             )
             if (showFreeBadge) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                    color = c.successSoft,
                 ) {
                     Text(
                         text = "مجاني",
-                        style = MaterialTheme.typography.bodyMedium.copy(
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = MaterialTheme.colorScheme.secondary,
+                        color = c.success,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -622,113 +628,103 @@ private fun OnboardingReadyStep(
     hasSavedKey: Boolean,
     onStartNow: () -> Unit,
 ) {
+    val c = IstraqTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 16.dp),
+            .padding(vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(
-            imageVector = Icons.Outlined.CheckCircle,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.size(56.dp),
+        IstraqIconBadge(
+            icon = Icons.Outlined.CheckCircle,
+            tone = IstraqTone.SUCCESS,
+            size = 64.dp,
+            iconSize = 34.dp,
         )
 
-        Text(
-            text = "أنت جاهز",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-        )
-
-        OnboardingStatusRowCard(
-            icon = Icons.Outlined.MenuBook,
-            title = "المعجم العربي المدمج",
-            subtitle = "جاهز (${uiState.lexiconStatus.bundledEntryCount} مدخل)",
-            isHighlighted = uiState.lexiconStatus.isSeedLoaded,
-        )
-
-        OnboardingStatusRowCard(
-            icon = Icons.Outlined.DocumentScanner,
-            title = "قارئ النصوص (OCR)",
-            subtitle = if (uiState.tessOcrReady) {
-                "ara.traineddata جاهز ✓"
-            } else {
-                "التحليل البصري جاهز"
-            },
-            isHighlighted = uiState.tessOcrReady,
-        )
-
-        if (!hasSavedKey) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
-                text = "يمكنك إضافة مفتاح API لاحقاً من الإعدادات.",
+                text = "كل شيء جاهز للانطلاق",
+                style = MaterialTheme.typography.headlineMedium,
+                color = c.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "يمكنك تخصيص الصوت، الكبسولة، والأدلة في أي وقت.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = c.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
 
-        Button(
-            onClick = onStartNow,
-            shape = MaterialTheme.shapes.medium,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .testTag("onboarding_start_now_button"),
-        ) {
-            Text(
-                text = "ابدأ الآن",
-                style = MaterialTheme.typography.labelLarge,
+        IstraqCard {
+            OnboardingStatusRow(
+                icon = Icons.AutoMirrored.Outlined.MenuBook,
+                title = "المعجم العربي المدمج",
+                subtitle = "جاهز (${uiState.lexiconStatus.bundledEntryCount} مدخل)",
+                tone = if (uiState.lexiconStatus.isSeedLoaded) IstraqTone.SUCCESS else IstraqTone.GOLD,
+            )
+            OnboardingStatusRow(
+                icon = Icons.Outlined.DocumentScanner,
+                title = "قارئ النصوص (OCR)",
+                subtitle = if (uiState.tessOcrReady) "ara.traineddata جاهز" else "التحليل البصري المباشر جاهز",
+                tone = if (uiState.tessOcrReady) IstraqTone.SUCCESS else IstraqTone.INFO,
+            )
+            OnboardingStatusRow(
+                icon = Icons.Outlined.CloudOff,
+                title = "العمل دون حساب",
+                subtitle = "جميع الميزات المحلية تعمل مباشرة، وتسجيل دخول Google اختياري للمزامنة.",
+                tone = IstraqTone.GOLD,
             )
         }
+
+        if (!hasSavedKey) {
+            IstraqFeedbackBanner(
+                message = "لم تُضف مفتاح API بعد. يمكنك إضافته واختباره من تبويب «الذكاء الاصطناعي» داخل الإعدادات.",
+                tone = IstraqTone.WARNING,
+            )
+        }
+
+        IstraqPrimaryButton(
+            text = "ابدأ استخدام استراق",
+            onClick = onStartNow,
+            modifier = Modifier.testTag("onboarding_start_now_button"),
+        )
     }
 }
 
 @Composable
-private fun OnboardingStatusRowCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun OnboardingStatusRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
-    isHighlighted: Boolean,
+    tone: IstraqTone,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (isHighlighted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    val c = IstraqTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isHighlighted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
+        IstraqIconBadge(icon = icon, tone = tone, size = 40.dp, iconSize = 20.dp)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = c.textPrimary,
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.textSecondary,
+            )
         }
+        IstraqStatusPill(
+            label = if (tone == IstraqTone.SUCCESS) "جاهز" else "نشط",
+            tone = tone,
+        )
     }
 }

@@ -18,6 +18,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppContainer
 import com.example.domain.model.AiProvider
+import com.example.domain.model.AuthErrorCode
+import com.example.domain.model.AuthOperationResult
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
@@ -25,11 +27,14 @@ import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
+import com.example.domain.model.SessionState
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
+import com.example.domain.sync.SyncPreferences
+import com.example.domain.sync.SyncUiState
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.media.AudioRecorderHelper
 import com.example.media.OfflineArabicSttEngine
@@ -163,6 +168,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
+
+    val accountSessionState: StateFlow<SessionState> = AppContainer.accountRepository.sessionState
+    val accountBackendLabel: String
+        get() = AppContainer.accountRepository.backendMode.arabicLabel
+    val isGoogleSignInAvailable: Boolean
+        get() = AppContainer.firebaseAuthBackend != null
+
+    private val _isAccountBusy = MutableStateFlow(false)
+    val isAccountBusy: StateFlow<Boolean> = _isAccountBusy.asStateFlow()
+
+    private val _accountActionMessage = MutableStateFlow<String?>(null)
+    val accountActionMessage: StateFlow<String?> = _accountActionMessage.asStateFlow()
+
+    private val _requiresReauthForDelete = MutableStateFlow(false)
+    val requiresReauthForDelete: StateFlow<Boolean> = _requiresReauthForDelete.asStateFlow()
+
+    private val fallbackSyncPrefs = MutableStateFlow(SyncPreferences())
+    val syncPreferences: StateFlow<SyncPreferences> =
+        AppContainer.cloudSyncEngine?.syncPreferences ?: fallbackSyncPrefs.asStateFlow()
+
+    private val fallbackSyncUiState = MutableStateFlow(SyncUiState())
+    val syncUiState: StateFlow<SyncUiState> =
+        AppContainer.cloudSyncEngine?.syncUiState ?: fallbackSyncUiState.asStateFlow()
 
     private val _isFetchingModels = MutableStateFlow(false)
     val isFetchingModels: StateFlow<Boolean> = _isFetchingModels.asStateFlow()
@@ -792,6 +820,187 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.clearLearnedExamples()
     }
 
+    fun clearAccountActionMessage() {
+        _accountActionMessage.value = null
+    }
+
+    fun signInWithGoogle(activityContext: Context, onResult: ((String) -> Unit)? = null) {
+        val backend = AppContainer.firebaseAuthBackend
+        if (backend == null) {
+            val msg = "خدمة حساب Google غير مُعدّة حالياً. جميع الميزات المحلية تعمل دون حساب."
+            _accountActionMessage.value = msg
+            onResult?.invoke(msg)
+            return
+        }
+        if (_isAccountBusy.value) return
+        viewModelScope.launch {
+            _isAccountBusy.value = true
+            _accountActionMessage.value = null
+            _requiresReauthForDelete.value = false
+            try {
+                val rawResult = backend.signInWithGoogle(activityContext)
+                when (val applied = AppContainer.accountRepositoryImpl.applyExternalOutcome(rawResult)) {
+                    is AuthOperationResult.Success -> {
+                        val active = applied.data as? SessionState.Active
+                        if (active != null) {
+                            AppContainer.cloudSyncEngine?.onSignedIn(active.user.userId)
+                        }
+                        val msg = "تم تسجيل الدخول بنجاح."
+                        _accountActionMessage.value = msg
+                        onResult?.invoke(msg)
+                    }
+                    is AuthOperationResult.Failure -> {
+                        _accountActionMessage.value = applied.error.arabicMessage
+                        onResult?.invoke(applied.error.arabicMessage)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isAccountBusy.value = false
+            }
+        }
+    }
+
+    fun signOutAccount(onResult: ((String) -> Unit)? = null) {
+        if (_isAccountBusy.value) return
+        viewModelScope.launch {
+            _isAccountBusy.value = true
+            _requiresReauthForDelete.value = false
+            try {
+                AppContainer.cloudSyncEngine?.onSignedOut()
+                AppContainer.accountRepository.signOut()
+                val msg = "تم تسجيل الخروج ومسح حالة الجلسة."
+                _accountActionMessage.value = msg
+                onResult?.invoke(msg)
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isAccountBusy.value = false
+            }
+        }
+    }
+
+    fun updateSyncPreferences(updated: SyncPreferences) {
+        AppContainer.cloudSyncEngine?.updateSyncPreferences(updated)
+    }
+
+    fun syncNow(onResult: ((String) -> Unit)? = null) {
+        val engine = AppContainer.cloudSyncEngine ?: run {
+            val msg = "المزامنة السحابية غير مُعدّة حالياً."
+            onResult?.invoke(msg)
+            return
+        }
+        viewModelScope.launch {
+            val res = engine.syncNow(allowOnAccountMismatch = false)
+            val msg = if (res.isSuccess) {
+                engine.syncUiState.value.message.ifBlank { "تمت المزامنة." }
+            } else {
+                engine.syncUiState.value.message.ifBlank { "تعذّرت المزامنة." }
+            }
+            onResult?.invoke(msg)
+        }
+    }
+
+    fun restoreFromCloud(onResult: ((String) -> Unit)? = null) {
+        val engine = AppContainer.cloudSyncEngine ?: run {
+            val msg = "الاستعادة السحابية غير مُعدّة حالياً."
+            onResult?.invoke(msg)
+            return
+        }
+        viewModelScope.launch {
+            val res = engine.restoreFromCloud()
+            val msg = res.getOrElse {
+                engine.syncUiState.value.message.ifBlank { "تعذّرت الاستعادة من السحابة." }
+            }
+            onResult?.invoke(msg)
+        }
+    }
+
+    /**
+     * Deletes ONLY local data on this device without deleting the remote Firebase account or cloud docs.
+     */
+    fun deleteAllLocalData(onResult: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            AppContainer.cloudSyncEngine?.stopRealtimeListeners()
+            val prefsCleared = prefsRepo.clearAllLocalData()
+            runCatching { lexiconRepo.deleteLexicon() }
+            runCatching { crashLogManager.clearCrashLog() }
+            runCatching { sessionContextUseCase.resetSession() }
+            _lastCrashLog.value = crashLogManager.readCrashLog()
+            _accountActionMessage.value = if (prefsCleared) {
+                "تم حذف جميع البيانات المحلية من هذا الجهاز."
+            } else {
+                "تعذّر حذف جزء من البيانات المحلية."
+            }
+            onResult?.invoke(prefsCleared)
+        }
+    }
+
+    /**
+     * Real fail-closed account deletion: deletes ALL cloud docs first, then Firebase Auth user,
+     * then wipes local data only after both remote operations succeed.
+     */
+    fun deleteAccountAndAllData(onResult: ((String) -> Unit)? = null) {
+        if (_isAccountBusy.value) return
+        viewModelScope.launch {
+            _isAccountBusy.value = true
+            _accountActionMessage.value = null
+            try {
+                AppContainer.cloudSyncEngine?.stopRealtimeListeners()
+                val res = AppContainer.accountRepository.deleteAccountAndData(
+                    reAuthPassword = null,
+                    deleteLocalData = true,
+                )
+                _lastCrashLog.value = crashLogManager.readCrashLog()
+                when (res) {
+                    is AuthOperationResult.Success -> {
+                        _requiresReauthForDelete.value = false
+                        AppContainer.cloudSyncEngine?.onSignedOut()
+                        val msg = "تم حذف الحساب وجميع البيانات السحابية والمحلية."
+                        _accountActionMessage.value = msg
+                        onResult?.invoke(msg)
+                    }
+                    is AuthOperationResult.Failure -> {
+                        val needsReauth = (res.error.code == AuthErrorCode.REAUTH_REQUIRED)
+                        _requiresReauthForDelete.value = needsReauth
+                        AppContainer.cloudSyncEngine?.markDeletionPending(needsReauth)
+                        _accountActionMessage.value = res.error.arabicMessage
+                        onResult?.invoke(res.error.arabicMessage)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isAccountBusy.value = false
+            }
+        }
+    }
+
+    fun reauthenticateAndDeleteAccount(activityContext: Context, onResult: ((String) -> Unit)? = null) {
+        val backend = AppContainer.firebaseAuthBackend ?: return
+        if (_isAccountBusy.value) return
+        viewModelScope.launch {
+            _isAccountBusy.value = true
+            try {
+                when (val reauth = backend.reauthenticateWithGoogle(activityContext)) {
+                    is AuthOperationResult.Failure -> {
+                        _accountActionMessage.value = reauth.error.arabicMessage
+                        onResult?.invoke(reauth.error.arabicMessage)
+                    }
+                    is AuthOperationResult.Success -> {
+                        _isAccountBusy.value = false
+                        deleteAccountAndAllData(onResult)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isAccountBusy.value = false
+            }
+        }
+    }
+
     fun exportLearnedMemoryToUri(uri: Uri): Int {
         val app = getApplication<Application>()
         return try {
@@ -809,9 +1018,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importLearnedMemoryFromUri(uri: Uri): ImportResult {
         val app = getApplication<Application>()
         return try {
-            val fileName = resolveFileName(app, uri)
-            val content = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
+            val fileName = com.example.domain.security.InputValidation.sanitizeDisplayFileName(
+                resolveFileName(app, uri),
+                fallback = "memory.json",
+            )
+            val content = app.contentResolver.openInputStream(uri)?.use { stream ->
+                com.example.domain.security.InputValidation.readTextBounded(
+                    stream,
+                    com.example.domain.security.InputValidation.MAX_MEMORY_JSON_BYTES,
+                )
             }.orEmpty()
             val parsed = memoryJsonUseCase.importFromJson(content)
             if (parsed.isEmpty()) {
@@ -820,6 +1035,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefsRepo.mergeLearnedExamples(parsed)
                 ImportResult(success = true, count = parsed.size, fileName = fileName)
             }
+        } catch (limit: com.example.domain.security.InputValidation.SizeLimitExceededException) {
+            ImportResult(success = false, errorMessage = limit.message.orEmpty())
         } catch (_: Exception) {
             ImportResult(success = false)
         }
@@ -828,9 +1045,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importQuestionGuideFromUri(uri: Uri): ImportResult {
         val app = getApplication<Application>()
         return try {
-            val fileName = resolveFileName(app, uri)
-            val content = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
+            val fileName = com.example.domain.security.InputValidation.sanitizeDisplayFileName(
+                resolveFileName(app, uri),
+                fallback = "guide.json",
+            )
+            val content = app.contentResolver.openInputStream(uri)?.use { stream ->
+                com.example.domain.security.InputValidation.readTextBounded(
+                    stream,
+                    com.example.domain.security.InputValidation.MAX_GUIDE_JSON_BYTES,
+                )
             }.orEmpty()
             val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "حزمة مخصّصة" }
             val packResult = importGuideUseCase.parseJsonPackStrict(
@@ -858,6 +1081,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = err.localizedMessage ?: "صيغة الملف غير مدعومة، يُقبل ملف .json فقط",
                     )
                 },
+            )
+        } catch (limit: com.example.domain.security.InputValidation.SizeLimitExceededException) {
+            ImportResult(
+                success = false,
+                errorMessage = limit.message.orEmpty(),
             )
         } catch (_: Exception) {
             ImportResult(

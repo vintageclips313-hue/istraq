@@ -15,5 +15,11 @@
 .cxx
 local.properties
 .env
+local_secrets.*
 debug.keystore
+my-upload-key.jks
+*.jks
+*.keystore
+*.p12
+*-debug.log
 .android-preview/

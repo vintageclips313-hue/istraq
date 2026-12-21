@@ -33,6 +33,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.usecase.ManageSessionContextUseCase
+import com.example.ui.theme.OverlayColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -118,6 +119,10 @@ class OverlayController(
     private var actionsRow: LinearLayout? = null
     private var copyActionButton: TextView? = null
     private var ignoreActionButton: TextView? = null
+    private var expandToggleChip: TextView? = null
+    private var answerScrollView: ScrollView? = null
+    private var errorMetaTextView: TextView? = null
+    private var isCardExpanded: Boolean = false
 
     private var currentState: PillState = PillState.IDLE
     private var currentDisplayedAnswer: String = ""
@@ -202,8 +207,8 @@ class OverlayController(
 
         val bg = GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
-            setColor(0xF009090B.toInt())
-            setStroke(dp(1), 0x99D4AF37.toInt())
+            setColor(OverlayColors.OBSIDIAN_PILL_BG)
+            setStroke(dp(1), OverlayColors.GOLD_STROKE_SOFT)
         }
         pillBackground = bg
 
@@ -604,9 +609,9 @@ class OverlayController(
 
         when (state) {
             PillState.IDLE -> {
-                bg.setColor(0xF009090B.toInt())
-                bg.setStroke(dp(1), 0x99D4AF37.toInt())
-                dotBg?.setColor(0xFFD4AF37.toInt())
+                bg.setColor(OverlayColors.OBSIDIAN_PILL_BG)
+                bg.setStroke(dp(1), OverlayColors.GOLD_STROKE_SOFT)
+                dotBg?.setColor(OverlayColors.GOLD_PRIMARY)
                 dot.visibility = View.VISIBLE
                 micIcon?.visibility = View.VISIBLE
                 bars.visibility = View.GONE
@@ -617,46 +622,46 @@ class OverlayController(
 
             PillState.RECORDING -> {
                 mainHandler.removeCallbacks(dimRunnable)
-                bg.setColor(0xF22B1115.toInt())
-                bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
+                bg.setColor(OverlayColors.CRIMSON_SURFACE)
+                bg.setStroke(dp(1.2f), OverlayColors.CRIMSON)
                 dot.visibility = View.GONE
                 micIcon?.visibility = View.GONE
                 bars.visibility = View.VISIBLE
                 label.visibility = View.VISIBLE
                 label.text = context.getString(R.string.pill_recording)
-                label.setTextColor(0xFFFEE2E2.toInt())
+                label.setTextColor(OverlayColors.CRIMSON_TEXT_SOFT)
                 applySplitVisibility()
                 mainHandler.post(waveRunnable)
             }
 
             PillState.CORRECTION_RECORDING -> {
                 mainHandler.removeCallbacks(dimRunnable)
-                bg.setColor(0xF22B1115.toInt())
-                bg.setStroke(dp(1.2f), 0xFFEF4444.toInt())
+                bg.setColor(OverlayColors.CRIMSON_SURFACE)
+                bg.setStroke(dp(1.2f), OverlayColors.CRIMSON)
                 dot.visibility = View.GONE
                 micIcon?.visibility = View.GONE
                 bars.visibility = View.VISIBLE
                 label.visibility = View.VISIBLE
                 label.text = context.getString(R.string.pill_correction_recording)
-                label.setTextColor(0xFFFEE2E2.toInt())
+                label.setTextColor(OverlayColors.CRIMSON_TEXT_SOFT)
                 applySplitVisibility()
                 mainHandler.post(waveRunnable)
             }
 
             PillState.SENDING -> {
                 mainHandler.removeCallbacks(dimRunnable)
-                bg.setColor(0xEE1F1A0E.toInt())
-                bg.setStroke(dp(1), 0x99D4AF37.toInt())
-                dotBg?.setColor(0xFFF5D77F.toInt())
+                bg.setColor(OverlayColors.SENDING_BG)
+                bg.setStroke(dp(1), OverlayColors.GOLD_STROKE_SOFT)
+                dotBg?.setColor(OverlayColors.GOLD_LIGHT)
                 dot.visibility = View.VISIBLE
                 micIcon?.visibility = View.GONE
                 bars.visibility = View.GONE
                 label.visibility = View.VISIBLE
-                label.setTextColor(0xFFF5D77F.toInt())
+                label.setTextColor(OverlayColors.GOLD_LIGHT)
                 label.text = context.getString(R.string.pill_sending)
                 applySplitVisibility()
                 pulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f, 1f).apply {
-                    duration = 500L
+                    duration = 520L
                     repeatCount = ValueAnimator.INFINITE
                     start()
                 }
@@ -689,6 +694,15 @@ class OverlayController(
             text = "انطق الجواب الصحيح فقط..."
             setTextColor(0xFFD4AF37.toInt())
         }
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
         heardTextView?.visibility = View.GONE
         alternativesScroll?.visibility = View.GONE
         accessibilityCtaButton?.visibility = View.GONE
@@ -759,6 +773,9 @@ class OverlayController(
             textSize = 16.5f
             setTextColor(0xFFF6F2E9.toInt())
         }
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
         heardTextView?.visibility = View.GONE
         alternativesScroll?.visibility = View.GONE
         accessibilityCtaButton?.visibility = View.VISIBLE
@@ -835,17 +852,20 @@ class OverlayController(
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
 
-        applyObsidianCardStyle(card, borderColor = 0xFF24242A.toInt())
+        applyObsidianCardStyle(
+            card = card,
+            borderColor = if (isError) OverlayColors.CRIMSON else OverlayColors.GOLD_STROKE_SOFT,
+        )
 
         val style = sessionContextUseCase.styleFor(topic)
-        val accentColor = if (isError) 0xFFEF4444.toInt() else style.accentHex.toInt()
+        val accentColor = if (isError) OverlayColors.CRIMSON else style.accentHex.toInt()
 
         topicBadge?.apply {
             text = if (isError) "تنبيه" else style.topic
             setTextColor(accentColor)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor((accentColor and 0x00FFFFFF) or 0x1F000000)
+                setColor((accentColor and 0x00FFFFFF) or 0x24000000)
             }
         }
 
@@ -856,8 +876,16 @@ class OverlayController(
         }
         latencyText?.apply {
             text = formattedLatency
-            setTextColor(0xFF9E998E.toInt())
+            setTextColor(OverlayColors.TEXT_SECONDARY)
         }
+
+        isCardExpanded = false
+        val isLongAnswer = answer.length > 90 || answer.count { it == '\n' } >= 2
+        expandToggleChip?.apply {
+            visibility = if (isLongAnswer) View.VISIBLE else View.GONE
+            text = "توسيع"
+        }
+        answerScrollView?.requestLayout()
 
         updateHamzaChipStyle(removeHamza)
         screenshotBtn?.visibility = if (showScreenshotButton) View.VISIBLE else View.GONE
@@ -866,8 +894,18 @@ class OverlayController(
         correctionBanner?.visibility = View.GONE
         answerTextView?.apply {
             text = answer
-            textSize = if (isError) 17f else 24f
-            setTextColor(if (isError) 0xFFEF4444.toInt() else 0xFFF6F2E9.toInt())
+            textSize = if (isError) 16.5f else 23f
+            setTextColor(if (isError) OverlayColors.CRIMSON else OverlayColors.TEXT_PRIMARY)
+        }
+
+        errorMetaTextView?.apply {
+            val diag = if (isError) technicalDetails.lineSequence().firstOrNull().orEmpty().take(120) else ""
+            if (diag.isNotBlank()) {
+                text = diag
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
         }
 
         if (heard.isNotBlank()) {
@@ -887,12 +925,13 @@ class OverlayController(
         actionsRow?.visibility = View.VISIBLE
 
         card.visibility = View.VISIBLE
+        card.animate().cancel()
         card.alpha = 0f
-        card.translationY = dp(16).toFloat()
+        card.translationY = dp(14).toFloat()
         card.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(200L)
+            .setDuration(190L)
             .setInterpolator(DecelerateInterpolator())
             .start()
     }
@@ -1097,8 +1136,8 @@ class OverlayController(
 
     private fun applyObsidianCardStyle(card: LinearLayout, borderColor: Int) {
         card.background = GradientDrawable().apply {
-            cornerRadius = dp(21).toFloat()
-            setColor(0xF70E0E11.toInt())
+            cornerRadius = dp(20).toFloat()
+            setColor(OverlayColors.OBSIDIAN_CARD_BG)
             setStroke(dp(1), borderColor)
         }
     }
@@ -1231,7 +1270,8 @@ class OverlayController(
         correctionBanner = banner
         card.addView(banner)
 
-        val maxScrollHeight = (metrics.heightPixels * 0.22f).toInt().coerceAtLeast(dp(90))
+        val compactMaxHeight = (metrics.heightPixels * 0.22f).toInt().coerceAtLeast(dp(90))
+        val expandedMaxHeight = (metrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(180))
         val scrollWrapper = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1243,13 +1283,15 @@ class OverlayController(
         }
         val scrollView = object : ScrollView(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val cappedSpec = MeasureSpec.makeMeasureSpec(maxScrollHeight, MeasureSpec.AT_MOST)
+                val cap = if (isCardExpanded) expandedMaxHeight else compactMaxHeight
+                val cappedSpec = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, cappedSpec)
             }
         }
+        answerScrollView = scrollView
 
         val answerView = TextView(context).apply {
-            textSize = 24f
+            textSize = 23f
             typeface = camelBold
             setLineSpacing(dp(5).toFloat(), 1.12f)
             layoutParams = FrameLayout.LayoutParams(
@@ -1262,10 +1304,62 @@ class OverlayController(
         scrollWrapper.addView(scrollView)
         card.addView(scrollWrapper)
 
+        val expandChip = TextView(context).apply {
+            text = "توسيع"
+            textSize = 12.5f
+            typeface = camelBold
+            setTextColor(OverlayColors.GOLD_PRIMARY)
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(OverlayColors.GOLD_SOFT_BG)
+                setStroke(dp(1), OverlayColors.GOLD_STROKE_SOFT)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.START
+                bottomMargin = dp(8)
+            }
+            setOnClickListener {
+                isCardExpanded = !isCardExpanded
+                text = if (isCardExpanded) "تصغير" else "توسيع"
+                answerScrollView?.requestLayout()
+            }
+        }
+        expandToggleChip = expandChip
+        card.addView(expandChip)
+
+        val errMeta = TextView(context).apply {
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(OverlayColors.TEXT_SECONDARY)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        errorMetaTextView = errMeta
+        card.addView(errMeta)
+
         val heardView = TextView(context).apply {
             textSize = 12.5f
             typeface = secondaryTypeface
-            setTextColor(0xFF9E998E.toInt())
+            setTextColor(OverlayColors.TEXT_SECONDARY)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
@@ -1695,6 +1789,9 @@ class OverlayController(
     fun destroy() = runOnMain {
         mainHandler.removeCallbacksAndMessages(null)
         closeDiscussBar()
+        pillView?.animate()?.cancel()
+        resultCardView?.animate()?.cancel()
+        dismissTargetView?.animate()?.cancel()
         pulseAnimator?.cancel()
         pulseAnimator = null
         snapAnimator?.cancel()
@@ -1703,8 +1800,35 @@ class OverlayController(
         safeRemoveView(resultCardView)
         safeRemoveView(dismissTargetView)
         pillView = null
+        pillParams = null
+        pillBackground = null
+        micSection = null
+        statusDot = null
+        micIconView = null
+        pillLabel = null
+        pillDivider = null
+        pillVisionButton = null
+        barsContainer = null
+        waveBars.clear()
         resultCardView = null
         resultCardParams = null
+        topicBadge = null
+        latencyText = null
+        hamzaChip = null
+        screenshotBtn = null
+        correctionBanner = null
+        answerTextView = null
+        heardTextView = null
+        alternativesScroll = null
+        alternativesContainer = null
+        accessibilityCtaButton = null
+        feedbackRow = null
+        actionsRow = null
+        copyActionButton = null
+        ignoreActionButton = null
+        answerScrollView = null
+        expandToggleChip = null
+        errorMetaTextView = null
         discussInputRow = null
         discussTextRow = null
         discussVoiceBtn = null
@@ -1714,6 +1838,7 @@ class OverlayController(
         dismissTargetView = null
         dismissTargetBg = null
         dismissTargetIcon = null
+        pendingAccessibilityAction = null
     }
 
     private fun safeAddView(view: View, params: WindowManager.LayoutParams) {

@@ -7,6 +7,10 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
+import com.example.domain.security.EndpointUrlValidator
+import com.example.domain.security.InputValidation
+import com.example.domain.security.RequestRateLimiter
+import com.example.domain.security.SecurityRedactor
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,6 +21,7 @@ import org.json.JSONObject
 class OpenAiCompatibleClient(
     private val httpClient: OkHttpClient,
     private val onAttemptLog: ((String) -> Unit)? = null,
+    private val rateLimiter: RequestRateLimiter = RequestRateLimiter(maxRequests = 30, windowMs = 60_000L),
 ) : AiProviderClient {
 
     override suspend fun generate(
@@ -31,15 +36,24 @@ class OpenAiCompatibleClient(
         val attemptStart = SystemClock.elapsedRealtime()
         val provider = config.provider
         val baseUrl = if (provider == AiProvider.CUSTOM) config.customBaseUrl.trim() else provider.defaultBaseUrl
-        val cleanBase = baseUrl.trimEnd('/')
         val apiKey = config.apiKey.trim()
-        val modelName = config.modelName.trim().ifEmpty { provider.defaultModel }
+        val modelName = InputValidation.sanitizeModelName(config.modelName).ifEmpty { provider.defaultModel }
 
-        if (cleanBase.isEmpty()) {
+        if (baseUrl.isEmpty()) {
             return VoiceQueryResult("يرجى إدخال Base URL للمزوّد المخصّص", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
+        }
+        val cleanBase = when (val check = EndpointUrlValidator.validateHttpsEndpoint(baseUrl)) {
+            is EndpointUrlValidator.Result.Valid -> check.normalizedUrl
+            is EndpointUrlValidator.Result.Invalid -> {
+                return VoiceQueryResult(check.arabicReason, "تنبيه", elapsedMs = 0L, isError = true, modelUsed = modelName)
+            }
         }
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM) {
             return VoiceQueryResult("يرجى إدخال مفتاح API لـ ${provider.displayNameAr}", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
+        }
+        if (!rateLimiter.tryAcquire()) {
+            val waitSec = ((rateLimiter.retryAfterMs() + 999L) / 1000L).coerceAtLeast(1L)
+            return VoiceQueryResult("تم بلوغ حد الطلبات المحلي مؤقتاً، أعد المحاولة بعد $waitSec ثانية", "تنبيه", elapsedMs = 0L, isError = true, modelUsed = modelName)
         }
 
         val messageContent: Any = when (payload) {
@@ -112,7 +126,7 @@ class OpenAiCompatibleClient(
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
                     val raw = respBody?.string().orEmpty()
-                    Log.e(TAG, "${provider.displayNameAr} HTTP ${resp.code}: $raw")
+                    Log.e(TAG, "${provider.displayNameAr} HTTP ${resp.code}: ${SecurityRedactor.truncateAndRedact(raw, 240)}")
                     onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> HTTP ${resp.code} (${attemptMs} ms)")
                     val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                         SystemClock.elapsedRealtime() - effectiveStartMs
@@ -180,7 +194,7 @@ class OpenAiCompatibleClient(
         } catch (t: Throwable) {
             val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
             onAttemptLog?.invoke("${provider.displayNameAr}: $modelName -> ${t::class.java.simpleName} (${attemptMs} ms)")
-            Log.e(TAG, "${provider.displayNameAr} error", t)
+            Log.e(TAG, "${provider.displayNameAr} error (${t.javaClass.simpleName})")
             val elapsed = com.example.domain.model.ElapsedTimeFormatter.sanitizeElapsedMs(
                 SystemClock.elapsedRealtime() - effectiveStartMs
             )
@@ -212,7 +226,13 @@ class OpenAiCompatibleClient(
         if (effectiveBase.isEmpty()) {
             return Result.failure(IllegalArgumentException("أدخل Base URL أولاً"))
         }
-        val modelsUrl = "${effectiveBase.trimEnd('/')}/models"
+        val validatedBase = when (val check = EndpointUrlValidator.validateHttpsEndpoint(effectiveBase)) {
+            is EndpointUrlValidator.Result.Valid -> check.normalizedUrl
+            is EndpointUrlValidator.Result.Invalid -> {
+                return Result.failure(IllegalArgumentException(check.arabicReason))
+            }
+        }
+        val modelsUrl = "$validatedBase/models"
         val reqBuilder = Request.Builder().url(modelsUrl).get()
         if (cleanKey.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $cleanKey")

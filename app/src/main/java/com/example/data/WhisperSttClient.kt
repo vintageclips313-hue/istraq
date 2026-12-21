@@ -2,6 +2,8 @@ package com.example.data
 
 import android.util.Log
 import com.example.domain.model.AiProvider
+import com.example.domain.security.InputValidation
+import com.example.domain.security.SecurityRedactor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,6 +24,11 @@ class WhisperSttClient(private val httpClient: OkHttpClient) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("مفتاح Whisper غير متوفر"))
+        }
+        if (audioBytes.size.toLong() > InputValidation.MAX_AUDIO_UPLOAD_BYTES) {
+            return@withContext Result.failure(
+                InputValidation.SizeLimitExceededException(InputValidation.MAX_AUDIO_UPLOAD_BYTES)
+            )
         }
 
         val (url, model) = when (provider) {
@@ -60,7 +67,7 @@ class WhisperSttClient(private val httpClient: OkHttpClient) {
             httpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    Log.e(TAG, "Whisper HTTP ${response.code}: $rawBody")
+                    Log.e(TAG, "Whisper HTTP ${response.code}: ${SecurityRedactor.truncateAndRedact(rawBody, 200)}")
                     return@withContext Result.failure(IllegalStateException("فشل تفريغ الصوت (${response.code})"))
                 }
                 val text = JSONObject(rawBody).optString("text", "").trim()
@@ -71,7 +78,7 @@ class WhisperSttClient(private val httpClient: OkHttpClient) {
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Whisper request error", e)
+            Log.e(TAG, "Whisper request error (${e.javaClass.simpleName})")
             Result.failure(e)
         }
     }
