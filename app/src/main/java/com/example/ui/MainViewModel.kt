@@ -72,6 +72,7 @@ data class MainUiState(
     val isServiceRunning: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
     val removeHamza: Boolean = false,
+    val isDarkTheme: Boolean = true,
     val riddlesModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
@@ -258,6 +259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             permissions = runtime.permissions,
             isServiceRunning = runtime.isRunning,
             isAccessibilityEnabled = runtime.isAccessibility,
+            isDarkTheme = snapshot.isDarkTheme,
             removeHamza = snapshot.removeHamza,
             riddlesModeEnabled = snapshot.riddlesModeEnabled,
             providerTier = snapshot.providerTier,
@@ -334,6 +336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             permissions = readPermissions(app),
             isServiceRunning = overlayStateHolder.isFloatingRunning,
             isAccessibilityEnabled = overlayStateHolder.isAccessibilityConnected.value || IstraqAccessibilityService.isConnected,
+            isDarkTheme = snap.isDarkTheme,
             removeHamza = snap.removeHamza,
             riddlesModeEnabled = snap.riddlesModeEnabled,
             providerTier = snap.providerTier,
@@ -1160,6 +1163,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.setThinkingMode(thinkingMode)
         prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
         prefsRepo.setManualTopic(manualTopic)
+    }
+
+    fun setDarkTheme(isDark: Boolean) {
+        prefsRepo.setDarkTheme(isDark)
     }
 
     fun copyTextToClipboard(text: String) {

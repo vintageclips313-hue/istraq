@@ -50,7 +50,8 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            var isDarkTheme by rememberSaveable { mutableStateOf(true) }
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val isDarkTheme = uiState.isDarkTheme
             androidx.compose.runtime.SideEffect {
                 val style = if (isDarkTheme) {
                     SystemBarStyle.dark(Color.TRANSPARENT)
@@ -60,7 +61,6 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             IstraqTheme(darkTheme = isDarkTheme) {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val fetchedModels by viewModel.fetchedModels.collectAsStateWithLifecycle()
                 val isFetchingModels by viewModel.isFetchingModels.collectAsStateWithLifecycle()
                 val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
@@ -484,7 +484,7 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         isDarkTheme = isDarkTheme,
-                        onToggleTheme = { isDarkTheme = !isDarkTheme },
+                        onToggleTheme = { viewModel.setDarkTheme(!isDarkTheme) },
                     )
                 }
             }

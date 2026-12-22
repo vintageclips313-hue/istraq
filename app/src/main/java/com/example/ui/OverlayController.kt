@@ -235,7 +235,7 @@ class OverlayController(
 
         val dotBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xFFD4AF37.toInt())
+            setColor(OverlayColors.GOLD_PRIMARY)
         }
         val dot = View(context).apply {
             background = dotBg
@@ -271,7 +271,7 @@ class OverlayController(
             val bar = View(context).apply {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(2).toFloat()
-                    setColor(0xFFEF4444.toInt())
+                    setColor(OverlayColors.CRIMSON)
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(3), dp(8)).apply {
                     if (idx < 3) marginEnd = dp(3)
@@ -285,7 +285,7 @@ class OverlayController(
 
         val label = TextView(context).apply {
             text = context.getString(R.string.pill_idle)
-            setTextColor(0xFFF6F2E9.toInt())
+            setTextColor(OverlayColors.TEXT_PRIMARY)
             textSize = 14f
             typeface = camelBold
             gravity = Gravity.CENTER_VERTICAL
@@ -333,10 +333,10 @@ class OverlayController(
         }
         pillParams = params
 
-        attachDragAndTap(micHalf, root, params, metrics.widthPixels, metrics.heightPixels) {
+        attachDragAndTap(micHalf, root, params) {
             runCatching { onPillClick() }.onFailure { Log.e(TAG, "onPillClick failed", it) }
         }
-        attachDragAndTap(visionHalf, root, params, metrics.widthPixels, metrics.heightPixels) {
+        attachDragAndTap(visionHalf, root, params) {
             runCatching { onScreenshotClick() }.onFailure { Log.e(TAG, "onScreenshotClick failed", it) }
         }
 
@@ -351,8 +351,6 @@ class OverlayController(
         target: View,
         pillRoot: View,
         params: WindowManager.LayoutParams,
-        screenWidth: Int,
-        screenHeight: Int,
         onTap: () -> Unit,
     ) {
         val touchSlop = dp(10)
@@ -385,6 +383,9 @@ class OverlayController(
                         showDismissTarget()
                     }
                     if (isDragging) {
+                        val currentMetrics = context.resources.displayMetrics
+                        val screenWidth = currentMetrics.widthPixels
+                        val screenHeight = currentMetrics.heightPixels
                         val maxX = (screenWidth - pillRoot.width).coerceAtLeast(0)
                         val maxY = (screenHeight - pillRoot.height - dp(24)).coerceAtLeast(0)
                         params.x = (initialX + dx).coerceIn(0, maxX)
@@ -484,7 +485,7 @@ class OverlayController(
             text = "✕"
             textSize = 22f
             typeface = camelBold
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
             gravity = Gravity.CENTER
             contentDescription = "إغلاق استراق"
         }
@@ -523,13 +524,13 @@ class OverlayController(
         dismissTargetBg?.apply {
             if (active) {
                 setColor(0xEB7F1D1D.toInt())
-                setStroke(dp(2f), 0xFFEF4444.toInt())
+                setStroke(dp(2f), OverlayColors.CRIMSON)
             } else {
                 setColor(0xE609090B.toInt())
                 setStroke(dp(1.5f), 0xCCD4AF37.toInt())
             }
         }
-        dismissTargetIcon?.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFD4AF37.toInt())
+        dismissTargetIcon?.setTextColor(if (active) 0xFFFFFFFF.toInt() else OverlayColors.GOLD_PRIMARY)
         dismissTargetView?.animate()
             ?.scaleX(if (active) 1.22f else 1f)
             ?.scaleY(if (active) 1.22f else 1f)
@@ -674,11 +675,11 @@ class OverlayController(
         closeDiscussBar()
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
-        applyObsidianCardStyle(card, borderColor = 0xFFEF4444.toInt())
+        applyObsidianCardStyle(card, borderColor = OverlayColors.CRIMSON)
 
         topicBadge?.apply {
             text = "تصحيح صوتي"
-            setTextColor(0xFFEF4444.toInt())
+            setTextColor(OverlayColors.CRIMSON)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(0x26EF4444)
@@ -687,19 +688,13 @@ class OverlayController(
         latencyText?.text = ""
         correctionBanner?.apply {
             text = context.getString(R.string.pill_correction_recording)
-            setTextColor(0xFFFEE2E2.toInt())
+            setTextColor(OverlayColors.CRIMSON_TEXT_SOFT)
             visibility = View.VISIBLE
         }
         answerTextView?.apply {
             text = "انطق الجواب الصحيح فقط..."
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
         }
-        isCardExpanded = false
-        expandToggleChip?.visibility = View.GONE
-        errorMetaTextView?.visibility = View.GONE
-        isCardExpanded = false
-        expandToggleChip?.visibility = View.GONE
-        errorMetaTextView?.visibility = View.GONE
         isCardExpanded = false
         expandToggleChip?.visibility = View.GONE
         errorMetaTextView?.visibility = View.GONE
@@ -719,11 +714,11 @@ class OverlayController(
         closeDiscussBar()
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
-        applyObsidianCardStyle(card, borderColor = 0xFF34D399.toInt())
+        applyObsidianCardStyle(card, borderColor = OverlayColors.EMERALD)
 
         topicBadge?.apply {
             text = "✓ تم الحفظ"
-            setTextColor(0xFF34D399.toInt())
+            setTextColor(OverlayColors.EMERALD)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(0x2634D399)
@@ -733,8 +728,11 @@ class OverlayController(
         correctionBanner?.visibility = View.GONE
         answerTextView?.apply {
             text = "تم التعلّم: $correctAnswer"
-            setTextColor(0xFF34D399.toInt())
+            setTextColor(OverlayColors.EMERALD)
         }
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
         heardTextView?.visibility = View.GONE
         alternativesScroll?.visibility = View.GONE
         accessibilityCtaButton?.visibility = View.GONE
@@ -756,11 +754,11 @@ class OverlayController(
         currentDisplayedAnswer = context.getString(R.string.accessibility_required_message)
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
-        applyObsidianCardStyle(card, borderColor = 0xFFD4AF37.toInt())
+        applyObsidianCardStyle(card, borderColor = OverlayColors.GOLD_PRIMARY)
 
         topicBadge?.apply {
             text = "إمكانية الوصول"
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(0x26D4AF37)
@@ -771,7 +769,7 @@ class OverlayController(
         answerTextView?.apply {
             text = context.getString(R.string.accessibility_required_message)
             textSize = 16.5f
-            setTextColor(0xFFF6F2E9.toInt())
+            setTextColor(OverlayColors.TEXT_PRIMARY)
         }
         isCardExpanded = false
         expandToggleChip?.visibility = View.GONE
@@ -801,11 +799,11 @@ class OverlayController(
         currentIsError = false
         ensureResultCard()
         val card = resultCardView ?: return@runOnMain
-        applyObsidianCardStyle(card, borderColor = 0xFF24242A.toInt())
+        applyObsidianCardStyle(card, borderColor = OverlayColors.OBSIDIAN_DIVIDER)
 
         topicBadge?.apply {
             text = topic
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(0x1FD4AF37)
@@ -813,14 +811,17 @@ class OverlayController(
         }
         latencyText?.apply {
             text = "..."
-            setTextColor(0xFF9E998E.toInt())
+            setTextColor(OverlayColors.TEXT_SECONDARY)
         }
         correctionBanner?.visibility = View.GONE
         answerTextView?.apply {
             text = clean
             textSize = 24f
-            setTextColor(0xFFF6F2E9.toInt())
+            setTextColor(OverlayColors.TEXT_PRIMARY)
         }
+        isCardExpanded = false
+        expandToggleChip?.visibility = View.GONE
+        errorMetaTextView?.visibility = View.GONE
         heardTextView?.visibility = View.GONE
         alternativesScroll?.visibility = View.GONE
         accessibilityCtaButton?.visibility = View.GONE
@@ -948,7 +949,7 @@ class OverlayController(
             text = "بدائل:"
             textSize = 12f
             typeface = secondaryTypeface
-            setTextColor(0xFF9E998E.toInt())
+            setTextColor(OverlayColors.TEXT_SECONDARY)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, dp(8), 0)
         }
@@ -959,13 +960,13 @@ class OverlayController(
                 text = alt
                 textSize = 13f
                 typeface = camelBold
-                setTextColor(0xFFD4AF37.toInt())
+                setTextColor(OverlayColors.GOLD_PRIMARY)
                 gravity = Gravity.CENTER
                 minHeight = dp(48)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
-                    setColor(0xFF1A1A1F.toInt())
+                    setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
                     setStroke(dp(1), 0x66D4AF37.toInt())
                 }
                 layoutParams = LinearLayout.LayoutParams(
@@ -1011,7 +1012,7 @@ class OverlayController(
         val btn = discussVoiceBtn ?: return@runOnMain
         if (recording) {
             btn.text = "إيقاف"
-            btn.setTextColor(0xFFF6F2E9.toInt())
+            btn.setTextColor(OverlayColors.TEXT_PRIMARY)
             btn.background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(0xFFDC2626.toInt())
@@ -1019,10 +1020,10 @@ class OverlayController(
             btn.contentDescription = "إيقاف تسجيل المناقشة الصوتية وإرسالها"
         } else {
             btn.text = "تكلّم"
-            btn.setTextColor(0xFF09090B.toInt())
+            btn.setTextColor(OverlayColors.ON_GOLD)
             btn.background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFFD4AF37.toInt())
+                setColor(OverlayColors.GOLD_PRIMARY)
             }
             btn.contentDescription = "بدء المناقشة الصوتية"
         }
@@ -1033,18 +1034,18 @@ class OverlayController(
         val btn = discussAttachImgBtn ?: return@runOnMain
         if (discussExtraImageCount > 0) {
             btn.text = "صورة ($discussExtraImageCount)"
-            btn.setTextColor(0xFFD4AF37.toInt())
+            btn.setTextColor(OverlayColors.GOLD_PRIMARY)
             btn.background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(0xFF231F14.toInt())
-                setStroke(dp(1), 0xFFD4AF37.toInt())
+                setStroke(dp(1), OverlayColors.GOLD_PRIMARY)
             }
         } else {
             btn.text = "صورة +"
             btn.setTextColor(0xFFE4E0D8.toInt())
             btn.background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
                 setStroke(dp(1), 0xFF3A3424.toInt())
             }
         }
@@ -1149,11 +1150,11 @@ class OverlayController(
             } else {
                 context.getString(R.string.action_with_hamza)
             }
-            setTextColor(if (removeHamza) 0xFFD4AF37.toInt() else 0xFF9E998E.toInt())
+            setTextColor(if (removeHamza) OverlayColors.GOLD_PRIMARY else OverlayColors.TEXT_SECONDARY)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(if (removeHamza) 0xFF211C10.toInt() else 0xFF1A1A1F.toInt())
-                setStroke(dp(1), if (removeHamza) 0xFFD4AF37.toInt() else 0xFF24242A.toInt())
+                setColor(if (removeHamza) OverlayColors.GOLD_SOFT_BG else OverlayColors.OBSIDIAN_SURFACE_SOFT)
+                setStroke(dp(1), if (removeHamza) OverlayColors.GOLD_PRIMARY else OverlayColors.OBSIDIAN_DIVIDER)
             }
         }
     }
@@ -1233,15 +1234,15 @@ class OverlayController(
             text = context.getString(R.string.action_screenshot)
             textSize = 12.5f
             typeface = camelBold
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             minWidth = dp(48)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(0xFF1A1A1F.toInt())
-                setStroke(dp(1), 0xFF24242A.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
+                setStroke(dp(1), OverlayColors.OBSIDIAN_DIVIDER)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1270,8 +1271,6 @@ class OverlayController(
         correctionBanner = banner
         card.addView(banner)
 
-        val compactMaxHeight = (metrics.heightPixels * 0.22f).toInt().coerceAtLeast(dp(90))
-        val expandedMaxHeight = (metrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(180))
         val scrollWrapper = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1283,7 +1282,12 @@ class OverlayController(
         }
         val scrollView = object : ScrollView(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val cap = if (isCardExpanded) expandedMaxHeight else compactMaxHeight
+                val screenHeight = context.resources.displayMetrics.heightPixels
+                val cap = if (isCardExpanded) {
+                    (screenHeight * 0.48f).toInt().coerceAtLeast(dp(180))
+                } else {
+                    (screenHeight * 0.22f).toInt().coerceAtLeast(dp(90))
+                }
                 val cappedSpec = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, cappedSpec)
             }
@@ -1397,13 +1401,13 @@ class OverlayController(
             text = context.getString(R.string.action_enable_accessibility)
             textSize = 15f
             typeface = camelBold
-            setTextColor(0xFF09090B.toInt())
+            setTextColor(OverlayColors.ON_GOLD)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(13).toFloat()
-                setColor(0xFFD4AF37.toInt())
+                setColor(OverlayColors.GOLD_PRIMARY)
             }
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -1435,8 +1439,8 @@ class OverlayController(
         val approveBtn = createActionButton(
             label = "✓ ${context.getString(R.string.action_correct)}",
             textColor = 0xFFFFFFFF.toInt(),
-            bgColor = 0xFF047857.toInt(),
-            strokeColor = 0xFF34D399.toInt(),
+            bgColor = OverlayColors.EMERALD_BG,
+            strokeColor = OverlayColors.EMERALD,
             weight = 1f,
         ) {
             onApproveClick()
@@ -1447,8 +1451,8 @@ class OverlayController(
         val rejectBtn = createActionButton(
             label = "✕ ${context.getString(R.string.action_wrong)}",
             textColor = 0xFFFFFFFF.toInt(),
-            bgColor = 0xFFB91C1C.toInt(),
-            strokeColor = 0xFFEF4444.toInt(),
+            bgColor = OverlayColors.CRIMSON_BG,
+            strokeColor = OverlayColors.CRIMSON,
             weight = 1f,
         ) {
             onRejectClick()
@@ -1458,8 +1462,8 @@ class OverlayController(
 
         val discussBtn = createActionButton(
             label = "ناقش",
-            textColor = 0xFFD4AF37.toInt(),
-            bgColor = 0xFF1A1A1F.toInt(),
+            textColor = OverlayColors.GOLD_PRIMARY,
+            bgColor = OverlayColors.OBSIDIAN_SURFACE_SOFT,
             strokeColor = 0x99D4AF37.toInt(),
             weight = 0.9f,
             textSizeSp = 14f,
@@ -1499,7 +1503,7 @@ class OverlayController(
             text = "تكلّم"
             textSize = 13.5f
             typeface = camelBold
-            setTextColor(0xFF09090B.toInt())
+            setTextColor(OverlayColors.ON_GOLD)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             maxLines = 1
@@ -1508,7 +1512,7 @@ class OverlayController(
             contentDescription = "بدء المناقشة الصوتية"
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFFD4AF37.toInt())
+                setColor(OverlayColors.GOLD_PRIMARY)
             }
             layoutParams = LinearLayout.LayoutParams(
                 0,
@@ -1537,7 +1541,7 @@ class OverlayController(
             contentDescription = "إرفاق لقطة شاشة إضافية للمناقشة"
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
                 setStroke(dp(1), 0xFF3A3424.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -1558,7 +1562,7 @@ class OverlayController(
             text = "كتابة"
             textSize = 13f
             typeface = camelBold
-            setTextColor(0xFFD4AF37.toInt())
+            setTextColor(OverlayColors.GOLD_PRIMARY)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             maxLines = 1
@@ -1567,7 +1571,7 @@ class OverlayController(
             contentDescription = "إظهار أو إخفاء حقل الكتابة للمناقشة"
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
                 setStroke(dp(1), 0x99D4AF37.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -1585,15 +1589,15 @@ class OverlayController(
             text = "✕"
             textSize = 15f
             typeface = camelBold
-            setTextColor(0xFF9E998E.toInt())
+            setTextColor(OverlayColors.TEXT_SECONDARY)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             minWidth = dp(48)
             contentDescription = "إغلاق المناقشة"
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
-                setStroke(dp(1), 0xFF24242A.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
+                setStroke(dp(1), OverlayColors.OBSIDIAN_DIVIDER)
             }
             setOnClickListener { closeDiscussBar() }
         }
@@ -1619,8 +1623,8 @@ class OverlayController(
 
         val discInput = EditText(context).apply {
             hint = "أضف توضيحاً أو عدّل الإجابة..."
-            setHintTextColor(0xFF9E998E.toInt())
-            setTextColor(0xFFF6F2E9.toInt())
+            setHintTextColor(OverlayColors.TEXT_SECONDARY)
+            setTextColor(OverlayColors.TEXT_PRIMARY)
             textSize = 14f
             typeface = secondaryTypeface
             minHeight = dp(48)
@@ -1630,7 +1634,7 @@ class OverlayController(
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFF1A1A1F.toInt())
+                setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
                 setStroke(dp(1), 0x99D4AF37.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -1655,14 +1659,14 @@ class OverlayController(
             text = "إرسال"
             textSize = 13.5f
             typeface = camelBold
-            setTextColor(0xFF09090B.toInt())
+            setTextColor(OverlayColors.ON_GOLD)
             gravity = Gravity.CENTER
             minHeight = dp(48)
             minWidth = dp(56)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFFD4AF37.toInt())
+                setColor(OverlayColors.GOLD_PRIMARY)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1690,9 +1694,9 @@ class OverlayController(
 
         val copyBtn = createActionButton(
             label = context.getString(R.string.action_copy),
-            textColor = 0xFF09090B.toInt(),
-            bgColor = 0xFFD4AF37.toInt(),
-            strokeColor = 0xFFD4AF37.toInt(),
+            textColor = OverlayColors.ON_GOLD,
+            bgColor = OverlayColors.GOLD_PRIMARY,
+            strokeColor = OverlayColors.GOLD_PRIMARY,
             weight = 0.85f,
             textSizeSp = 14f,
         ) {
@@ -1712,7 +1716,7 @@ class OverlayController(
         val ignoreBtn = createActionButton(
             label = context.getString(R.string.action_misheard_ignore),
             textColor = 0xFFE4E0D8.toInt(),
-            bgColor = 0xFF1A1A1F.toInt(),
+            bgColor = OverlayColors.OBSIDIAN_SURFACE_SOFT,
             strokeColor = 0xFF3A3424.toInt(),
             weight = 1.3f,
             textSizeSp = 13f,
@@ -1725,9 +1729,9 @@ class OverlayController(
 
         val hideBtn = createActionButton(
             label = context.getString(R.string.action_hide),
-            textColor = 0xFF9E998E.toInt(),
-            bgColor = 0xFF1A1A1F.toInt(),
-            strokeColor = 0xFF24242A.toInt(),
+            textColor = OverlayColors.TEXT_SECONDARY,
+            bgColor = OverlayColors.OBSIDIAN_SURFACE_SOFT,
+            strokeColor = OverlayColors.OBSIDIAN_DIVIDER,
             weight = 0.85f,
             textSizeSp = 14f,
         ) {
@@ -1783,6 +1787,37 @@ class OverlayController(
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
             setOnClickListener { runCatching { onClick() } }
+        }
+    }
+
+    fun onConfigurationChanged() = runOnMain {
+        val metrics = context.resources.displayMetrics
+        val screenWidth = metrics.widthPixels
+        val screenHeight = metrics.heightPixels
+
+        val card = resultCardView
+        val cardParams = resultCardParams
+        if (card != null && cardParams != null && card.isAttachedToWindow) {
+            val newCardWidth = (screenWidth - dp(24)).coerceAtLeast(dp(270))
+            if (cardParams.width != newCardWidth) {
+                cardParams.width = newCardWidth
+                safeUpdateViewLayout(card, cardParams)
+            }
+            answerScrollView?.requestLayout()
+        }
+
+        val pill = pillView
+        val pParams = pillParams
+        if (pill != null && pParams != null && pill.isAttachedToWindow) {
+            val maxX = (screenWidth - pill.width).coerceAtLeast(0)
+            val maxY = (screenHeight - pill.height - dp(24)).coerceAtLeast(dp(24))
+            val clampedX = pParams.x.coerceIn(0, maxX)
+            val clampedY = pParams.y.coerceIn(dp(24), maxY)
+            if (clampedX != pParams.x || clampedY != pParams.y) {
+                pParams.x = clampedX
+                pParams.y = clampedY
+                safeUpdateViewLayout(pill, pParams)
+            }
         }
     }
 

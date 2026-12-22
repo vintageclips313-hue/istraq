@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -20,7 +22,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -342,89 +344,125 @@ fun EditLearnedExampleDialog(
     onDismiss: () -> Unit,
     onSave: (LearnedExample) -> Unit,
 ) {
+    Dialog(onDismissRequest = onDismiss) {
+        EditLearnedExampleDialogContent(
+            example = example,
+            onDismiss = onDismiss,
+            onSave = onSave,
+            modifier = Modifier.imePadding(),
+        )
+    }
+}
+
+@Composable
+fun EditLearnedExampleDialogContent(
+    example: LearnedExample,
+    onDismiss: () -> Unit,
+    onSave: (LearnedExample) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = IstraqTheme.colors
     var topicText by remember(example) { mutableStateOf(example.topic) }
     var heardText by remember(example) { mutableStateOf(example.heard) }
     var answerText by remember(example) { mutableStateOf(example.answer) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.surface,
-        titleContentColor = c.textPrimary,
-        textContentColor = c.textSecondary,
+    Surface(
         shape = RoundedCornerShape(IstraqRadius.card),
-        title = {
+        color = c.surface,
+        border = BorderStroke(1.dp, c.hairlineStrong),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
                 text = "تعديل مثال متعلّم",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = c.textPrimary,
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            OutlinedTextField(
+                value = topicText,
+                onValueChange = { topicText = it },
+                label = { Text("التصنيف") },
+                singleLine = true,
+                shape = RoundedCornerShape(IstraqRadius.control),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = c.gold,
+                    unfocusedBorderColor = c.hairlineStrong,
+                    focusedLabelColor = c.gold,
+                    cursorColor = c.gold,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_example_topic_input"),
+            )
+            OutlinedTextField(
+                value = heardText,
+                onValueChange = { heardText = it },
+                label = { Text("نص السؤال") },
+                maxLines = 3,
+                shape = RoundedCornerShape(IstraqRadius.control),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = c.gold,
+                    unfocusedBorderColor = c.hairlineStrong,
+                    focusedLabelColor = c.gold,
+                    cursorColor = c.gold,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_example_heard_input"),
+            )
+            OutlinedTextField(
+                value = answerText,
+                onValueChange = { answerText = it },
+                label = { Text("الإجابة الصحيحة") },
+                singleLine = true,
+                shape = RoundedCornerShape(IstraqRadius.control),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = c.gold,
+                    unfocusedBorderColor = c.hairlineStrong,
+                    focusedLabelColor = c.gold,
+                    cursorColor = c.gold,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_example_answer_input"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedTextField(
-                    value = topicText,
-                    onValueChange = { topicText = it },
-                    label = { Text("التصنيف") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(IstraqRadius.control),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = c.gold,
-                        unfocusedBorderColor = c.hairlineStrong,
-                        focusedLabelColor = c.gold,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = heardText,
-                    onValueChange = { heardText = it },
-                    label = { Text("نص السؤال") },
-                    shape = RoundedCornerShape(IstraqRadius.control),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = c.gold,
-                        unfocusedBorderColor = c.hairlineStrong,
-                        focusedLabelColor = c.gold,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = answerText,
-                    onValueChange = { answerText = it },
-                    label = { Text("الإجابة الصحيحة") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(IstraqRadius.control),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = c.gold,
-                        unfocusedBorderColor = c.hairlineStrong,
-                        focusedLabelColor = c.gold,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (answerText.isNotBlank()) {
-                        onSave(
-                            example.copy(
-                                topic = topicText.trim().ifEmpty { example.topic },
-                                heard = heardText.trim().ifEmpty { example.heard },
-                                answer = answerText.trim(),
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("edit_example_cancel_button"),
+                ) {
+                    Text("إلغاء", color = c.textSecondary)
+                }
+                IstraqPrimaryButton(
+                    text = "حفظ",
+                    height = 48.dp,
+                    fillWidth = false,
+                    enabled = answerText.isNotBlank(),
+                    onClick = {
+                        if (answerText.isNotBlank()) {
+                            onSave(
+                                example.copy(
+                                    topic = topicText.trim().ifEmpty { example.topic },
+                                    heard = heardText.trim().ifEmpty { example.heard },
+                                    answer = answerText.trim(),
+                                )
                             )
-                        )
-                    }
-                },
-            ) {
-                Text("حفظ", color = c.gold, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    modifier = Modifier.testTag("edit_example_save_button"),
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = c.textSecondary)
-            }
-        },
-    )
+        }
+    }
 }

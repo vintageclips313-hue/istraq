@@ -20,6 +20,7 @@ interface PreferencesRepository {
     fun currentSnapshot(): PreferencesSnapshot
 
     fun setOnboardingCompleted(completed: Boolean)
+    fun setDarkTheme(isDark: Boolean)
     fun setRemoveHamza(removeHamza: Boolean)
     fun setRiddlesModeEnabled(enabled: Boolean)
     fun setProviderTier(tier: ProviderTier)

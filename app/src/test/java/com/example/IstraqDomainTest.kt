@@ -1445,6 +1445,10 @@ class IstraqDomainTest {
 
         override fun currentSnapshot(): PreferencesSnapshot = _state.value
 
+        override fun setDarkTheme(isDark: Boolean) {
+            _state.value = _state.value.copy(isDarkTheme = isDark)
+        }
+
         override fun setRemoveHamza(removeHamza: Boolean) {
             _state.value = _state.value.copy(removeHamza = removeHamza)
         }

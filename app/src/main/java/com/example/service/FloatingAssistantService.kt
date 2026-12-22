@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -1176,6 +1177,13 @@ class FloatingAssistantService : Service() {
                 this,
                 ComponentName(this, IstraqTileService::class.java)
             )
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::overlayController.isInitialized) {
+            overlayController.onConfigurationChanged()
         }
     }
 

@@ -190,6 +190,11 @@ class PreferencesRepositoryImpl(
         _state.value = buildSnapshotFromCache()
     }
 
+    override fun setDarkTheme(isDark: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, isDark).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
     fun getDeviceId(): String {
         val existing = prefs.getString(KEY_SYNC_DEVICE_ID, null)?.trim().orEmpty()
         if (existing.isNotEmpty()) return existing
@@ -724,6 +729,7 @@ class PreferencesRepositoryImpl(
         }
         return PreferencesSnapshot(
             isOnboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false),
+            isDarkTheme = prefs.getBoolean(KEY_DARK_THEME, true),
             removeHamza = prefs.getBoolean(KEY_REMOVE_HAMZA, false),
             riddlesModeEnabled = prefs.getBoolean(KEY_RIDDLES_MODE_ENABLED, false),
             providerTier = ProviderTier.fromPref(prefs.getString(KEY_PROVIDER_TIER, null)),
@@ -824,6 +830,7 @@ class PreferencesRepositoryImpl(
         private const val TAG = "PreferencesRepoImpl"
         private const val PREFS_NAME = "istraq_prefs"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_DARK_THEME = "is_dark_theme"
         private const val KEY_ROOM_MIGRATED_V1 = "room_migrated_v1"
         private const val KEY_REMOVE_HAMZA = "remove_hamza"
         private const val KEY_RIDDLES_MODE_ENABLED = "riddles_mode_enabled"

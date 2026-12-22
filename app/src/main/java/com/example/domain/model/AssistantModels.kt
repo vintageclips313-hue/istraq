@@ -287,6 +287,7 @@ data class TopicStyle(
 
 data class PreferencesSnapshot(
     val isOnboardingCompleted: Boolean = false,
+    val isDarkTheme: Boolean = true,
     val removeHamza: Boolean = false,
     val riddlesModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
