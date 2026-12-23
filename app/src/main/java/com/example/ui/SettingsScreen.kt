@@ -156,6 +156,7 @@ fun SettingsScreen(
     onCopyCrashLog: (String) -> Unit,
     onClearCrashLog: () -> Unit,
     onOpenAiStudioKeyPage: () -> Unit,
+    onOpenProviderKeyUrl: (String) -> Unit = { _ -> onOpenAiStudioKeyPage() },
     onReadClipboard: () -> String,
     onFetchModels: (AiProvider, String, String) -> Unit,
     onTestConnection: (AiProvider, String, String, String) -> Unit,
@@ -190,6 +191,7 @@ fun SettingsScreen(
         pillAlpha: Float,
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
+        multiAnswerModeEnabled: Boolean,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
@@ -214,7 +216,7 @@ fun SettingsScreen(
     var modelInput by remember(uiState.selectedProvider, uiState.providerModels) {
         val saved = uiState.providerModels[uiState.selectedProvider].orEmpty()
         mutableStateOf(
-            if (uiState.selectedProvider == AiProvider.GEMINI) saved.trim()
+            if (uiState.selectedProvider == AiProvider.GEMINI || uiState.selectedProvider == AiProvider.OPENROUTER) saved.trim()
             else saved.ifBlank { uiState.selectedProvider.defaultModel }
         )
     }
@@ -226,6 +228,7 @@ fun SettingsScreen(
     var pillAlphaInput by remember(uiState.pillAlpha) { mutableFloatStateOf(uiState.pillAlpha) }
     var removeHamzaInput by remember(uiState.removeHamza) { mutableStateOf(uiState.removeHamza) }
     var riddlesModeInput by remember(uiState.riddlesModeEnabled) { mutableStateOf(uiState.riddlesModeEnabled) }
+    var multiAnswerModeInput by remember(uiState.multiAnswerModeEnabled) { mutableStateOf(uiState.multiAnswerModeEnabled) }
     var useGoogleSearchInput by remember(uiState.useGoogleSearch) { mutableStateOf(uiState.useGoogleSearch) }
     var thinkingModeInput by remember(uiState.thinkingMode) { mutableStateOf(uiState.thinkingMode) }
     var autoStopInput by remember(uiState.autoStopOnSilence) { mutableStateOf(uiState.autoStopOnSilence) }
@@ -238,7 +241,7 @@ fun SettingsScreen(
         } else {
             uiState.providerFetchedModels[selectedProvider].orEmpty()
         }
-        if (selectedProvider == AiProvider.GEMINI) {
+        if (selectedProvider == AiProvider.GEMINI || selectedProvider == AiProvider.OPENROUTER) {
             live.distinct()
         } else {
             (live + selectedProvider.suggestedModels).distinct()
@@ -356,7 +359,7 @@ fun SettingsScreen(
                             text = "حفظ الإعدادات",
                             height = 52.dp,
                             onClick = {
-                                val cleanModel = if (selectedProvider == AiProvider.GEMINI) {
+                                val cleanModel = if (selectedProvider == AiProvider.GEMINI || selectedProvider == AiProvider.OPENROUTER) {
                                     modelInput.trim()
                                 } else {
                                     modelInput.trim().ifEmpty { selectedProvider.defaultModel }
@@ -368,12 +371,13 @@ fun SettingsScreen(
                                     cleanModel,
                                     customBaseUrlInput.trim(),
                                     voiceModeInput,
-                                    screenCaptureModeInput,
+                                    ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME,
                                     showScreenshotInput,
                                     pillScaleInput,
                                     pillAlphaInput,
                                     removeHamzaInput,
                                     riddlesModeInput,
+                                    multiAnswerModeInput,
                                     useGoogleSearchInput,
                                     thinkingModeInput,
                                     autoStopInput,
@@ -428,7 +432,7 @@ fun SettingsScreen(
                                     selectedProvider = provider
                                     apiKeyInput = uiState.providerApiKeys[provider].orEmpty()
                                     val saved = uiState.providerModels[provider].orEmpty()
-                                    modelInput = if (provider == AiProvider.GEMINI) saved.trim()
+                                    modelInput = if (provider == AiProvider.GEMINI || provider == AiProvider.OPENROUTER) saved.trim()
                                     else saved.ifBlank { provider.defaultModel }
                                     onProviderChanged()
                                 },
@@ -445,10 +449,11 @@ fun SettingsScreen(
                                     }
                                 },
                                 onOpenAiStudioKeyPage = onOpenAiStudioKeyPage,
+                                onOpenProviderKeyUrl = onOpenProviderKeyUrl,
                                 onModelChange = { modelInput = it },
                                 onFetchModels = { onFetchModels(selectedProvider, apiKeyInput, customBaseUrlInput) },
                                 onTestConnection = {
-                                    val targetModel = if (selectedProvider == AiProvider.GEMINI) {
+                                    val targetModel = if (selectedProvider == AiProvider.GEMINI || selectedProvider == AiProvider.OPENROUTER) {
                                         modelInput.trim()
                                     } else {
                                         modelInput.trim().ifBlank { selectedProvider.defaultModel }
@@ -469,9 +474,11 @@ fun SettingsScreen(
                                 importedTopicsCount = importedTopicsCount,
                                 removeHamzaInput = removeHamzaInput,
                                 riddlesModeInput = riddlesModeInput,
+                                multiAnswerModeInput = multiAnswerModeInput,
                                 manualTopicInput = manualTopicInput,
                                 onRemoveHamzaChange = { removeHamzaInput = it },
                                 onRiddlesModeChange = { riddlesModeInput = it },
+                                onMultiAnswerModeChange = { multiAnswerModeInput = it },
                                 onManualTopicChange = { manualTopicInput = it },
                                 onImportGuideClick = onImportGuideClick,
                                 onClearGuideClick = {
@@ -558,6 +565,7 @@ private fun AiProviderSettingsTab(
     onToggleShowKey: () -> Unit,
     onPasteKey: () -> Unit,
     onOpenAiStudioKeyPage: () -> Unit,
+    onOpenProviderKeyUrl: (String) -> Unit = { _ -> onOpenAiStudioKeyPage() },
     onModelChange: (String) -> Unit,
     onFetchModels: () -> Unit,
     onTestConnection: () -> Unit,
@@ -618,12 +626,12 @@ private fun AiProviderSettingsTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "مقترح: Gemini المجاني",
+                            text = "مقترح للبداية: OpenRouter",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = c.gold,
                         )
                         Text(
-                            text = "الأنسب للصوت المباشر، الصور، والبحث",
+                            text = "مفتاح واحد للوصول لعشرات النماذج المجانية (:free)",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -632,7 +640,7 @@ private fun AiProviderSettingsTab(
                     IstraqSecondaryButton(
                         text = "احصل على مفتاح",
                         icon = Icons.Outlined.OpenInBrowser,
-                        onClick = onOpenAiStudioKeyPage,
+                        onClick = { onOpenProviderKeyUrl(AiProvider.OPENROUTER.apiKeyUrl) },
                         modifier = Modifier.testTag("settings_open_aistudio_button"),
                     )
                 }
@@ -662,7 +670,10 @@ private fun AiProviderSettingsTab(
             }
         }
 
-        IstraqProviderSummaryCard(provider = selectedProvider)
+        IstraqProviderSummaryCard(
+            provider = selectedProvider,
+            onOpenApiKeyUrl = onOpenProviderKeyUrl,
+        )
 
         // API Key Card
         IstraqCard {
@@ -819,9 +830,38 @@ private fun AiProviderSettingsTab(
                 )
             }
 
-            if (availableModelChoices.isNotEmpty()) {
+            var freeOnlyFilter by remember(selectedProvider) {
+                mutableStateOf(selectedProvider == AiProvider.OPENROUTER)
+            }
+            val displayedModelChoices = remember(selectedProvider, availableModelChoices, freeOnlyFilter) {
+                if (selectedProvider == AiProvider.OPENROUTER && freeOnlyFilter) {
+                    availableModelChoices.filter { it.endsWith(":free", ignoreCase = true) }
+                } else {
+                    availableModelChoices
+                }
+            }
+
+            if (selectedProvider == AiProvider.OPENROUTER && availableModelChoices.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsChoiceChip(
+                        label = "المجانية فقط (:free)",
+                        selected = freeOnlyFilter,
+                        onClick = { freeOnlyFilter = true },
+                    )
+                    SettingsChoiceChip(
+                        label = "الكل (${availableModelChoices.size})",
+                        selected = !freeOnlyFilter,
+                        onClick = { freeOnlyFilter = false },
+                    )
+                }
+            }
+
+            if (displayedModelChoices.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(availableModelChoices) { candidateModel ->
+                    items(displayedModelChoices) { candidateModel ->
                         SettingsChoiceChip(
                             label = candidateModel,
                             selected = modelInput.trim() == candidateModel,
@@ -829,9 +869,13 @@ private fun AiProviderSettingsTab(
                         )
                     }
                 }
-            } else if (selectedProvider == AiProvider.GEMINI && !isFetchingModels) {
+            } else if ((selectedProvider == AiProvider.GEMINI || selectedProvider == AiProvider.OPENROUTER) && !isFetchingModels) {
                 Text(
-                    text = "اضغط زر تحديث النماذج لجلب النماذج المتاحة من Google Gemini.",
+                    text = if (selectedProvider == AiProvider.OPENROUTER) {
+                        "اضغط زر تحديث النماذج لجلب نماذج OpenRouter (المجانية أولاً)."
+                    } else {
+                        "اضغط زر تحديث النماذج لجلب النماذج المتاحة من Google Gemini."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                     modifier = Modifier.testTag("gemini_models_empty_hint"),
@@ -941,9 +985,11 @@ private fun LanguageFilesSettingsTab(
     importedTopicsCount: Int,
     removeHamzaInput: Boolean,
     riddlesModeInput: Boolean,
+    multiAnswerModeInput: Boolean,
     manualTopicInput: String,
     onRemoveHamzaChange: (Boolean) -> Unit,
     onRiddlesModeChange: (Boolean) -> Unit,
+    onMultiAnswerModeChange: (Boolean) -> Unit,
     onManualTopicChange: (String) -> Unit,
     onImportGuideClick: () -> Unit,
     onClearGuideClick: () -> Unit,
@@ -966,11 +1012,20 @@ private fun LanguageFilesSettingsTab(
 
         IstraqToggleRow(
             title = "وضع الألغاز",
-            subtitle = if (riddlesModeInput) "مفعّل — يرسل تخصيصاً دقيقاً عند مطابقة نوع اللغز" else "معطّل افتراضياً للاستخدام العام",
+            subtitle = if (riddlesModeInput) "مفعّل — يرسل تعليمات نوع اللغز المطابق فقط (مثل بحر حرب)" else "معطّل افتراضياً للاستخدام العام",
             checked = riddlesModeInput,
             testTag = "settings_riddles_mode_switch",
             icon = Icons.Outlined.Extension,
             onCheckedChange = onRiddlesModeChange,
+        )
+
+        IstraqToggleRow(
+            title = "أجوبة متعددة",
+            subtitle = if (multiAnswerModeInput) "مفعّل — يعرض كل الإجابات المحتملة لتختار منها" else "يعرض الإجابة الأرجح مباشرة",
+            checked = multiAnswerModeInput,
+            testTag = "settings_multi_answer_switch",
+            icon = Icons.Outlined.TextFields,
+            onCheckedChange = onMultiAnswerModeChange,
         )
 
         // JSON Guide Pack
@@ -1207,10 +1262,9 @@ private fun VoiceCapsuleSettingsTab(
             }
         }
 
-        // Accessibility Card
         IstraqCard(
-            borderColor = if (uiState.isAccessibilityEnabled) c.successBorder else c.goldBorder,
-            modifier = Modifier.testTag("restricted_settings_guide_card"),
+            borderColor = c.successBorder,
+            modifier = Modifier.testTag("media_projection_note_card"),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1218,44 +1272,30 @@ private fun VoiceCapsuleSettingsTab(
             ) {
                 IstraqIconBadge(
                     icon = Icons.Outlined.Security,
-                    tone = if (uiState.isAccessibilityEnabled) IstraqTone.SUCCESS else IstraqTone.GOLD,
+                    tone = IstraqTone.SUCCESS,
                     size = 38.dp,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (uiState.isAccessibilityEnabled) "إمكانية الوصول مفعّلة" else "إمكانية الوصول غير مفعّلة",
+                        text = "التقاط آمن دون إمكانية الوصول",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (uiState.isAccessibilityEnabled) c.success else c.gold,
+                        color = c.success,
                     )
                     Text(
-                        text = "Android 13+: معلومات التطبيق ← ⋮ ← السماح بالإعدادات المقيدة ← إمكانية الوصول ← استراق.",
+                        text = "تمت إزالة خدمة إمكانية الوصول لتفادي حظر Play Protect. يتم الالتقاط عبر مشاركة الشاشة الآمنة لمرة واحدة.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IstraqSecondaryButton(
-                    text = "معلومات التطبيق",
-                    icon = Icons.Outlined.AppSettingsAlt,
-                    onClick = onOpenAppInfoSettings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("open_app_info_button"),
-                )
-                IstraqSecondaryButton(
-                    text = "إمكانية الوصول",
-                    icon = Icons.Outlined.AccessibilityNew,
-                    tone = IstraqTone.SUCCESS,
-                    onClick = onOpenAccessibilitySettings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("settings_open_accessibility_button"),
-                )
-            }
+            IstraqSecondaryButton(
+                text = "معلومات التطبيق والأذونات",
+                icon = Icons.Outlined.AppSettingsAlt,
+                onClick = onOpenAppInfoSettings,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_app_info_button"),
+            )
         }
 
         // Live Interactive Floating Pill Preview + Sliders

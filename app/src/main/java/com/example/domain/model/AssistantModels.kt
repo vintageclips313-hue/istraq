@@ -41,7 +41,21 @@ enum class AiProvider(
     val supportsWebSearch: Boolean,
     val supportsModelsFetch: Boolean,
     val isFreeTier: Boolean,
+    val apiKeyUrl: String = "",
 ) {
+    OPENROUTER(
+        prefValue = "OPENROUTER",
+        displayNameAr = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "",
+        suggestedModels = emptyList(),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+        isFreeTier = true,
+        apiKeyUrl = "https://openrouter.ai/keys",
+    ),
     GEMINI(
         prefValue = "GEMINI",
         displayNameAr = "Gemini",
@@ -53,6 +67,25 @@ enum class AiProvider(
         supportsWebSearch = true,
         supportsModelsFetch = true,
         isFreeTier = true,
+        apiKeyUrl = "https://aistudio.google.com/apikey",
+    ),
+    GROQ(
+        prefValue = "GROQ",
+        displayNameAr = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        defaultModel = "llama-3.3-70b-versatile",
+        suggestedModels = listOf(
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+        ),
+        supportsDirectAudio = false,
+        supportsVision = true,
+        supportsWebSearch = false,
+        supportsModelsFetch = true,
+        isFreeTier = true,
+        apiKeyUrl = "https://console.groq.com/keys",
     ),
     OPENAI(
         prefValue = "OPENAI",
@@ -71,39 +104,7 @@ enum class AiProvider(
         supportsWebSearch = false,
         supportsModelsFetch = true,
         isFreeTier = false,
-    ),
-    OPENROUTER(
-        prefValue = "OPENROUTER",
-        displayNameAr = "OpenRouter",
-        defaultBaseUrl = "https://openrouter.ai/api/v1",
-        defaultModel = "openai/gpt-4o-mini",
-        suggestedModels = listOf(
-            "openai/gpt-4o-mini",
-            "anthropic/claude-sonnet-4",
-            "meta-llama/llama-4-scout",
-        ),
-        supportsDirectAudio = false,
-        supportsVision = true,
-        supportsWebSearch = false,
-        supportsModelsFetch = true,
-        isFreeTier = true,
-    ),
-    GROQ(
-        prefValue = "GROQ",
-        displayNameAr = "Groq",
-        defaultBaseUrl = "https://api.groq.com/openai/v1",
-        defaultModel = "llama-3.3-70b-versatile",
-        suggestedModels = listOf(
-            "llama-3.3-70b-versatile",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen/qwen3-32b",
-            "openai/gpt-oss-120b",
-        ),
-        supportsDirectAudio = false,
-        supportsVision = true,
-        supportsWebSearch = false,
-        supportsModelsFetch = true,
-        isFreeTier = true,
+        apiKeyUrl = "https://platform.openai.com/api-keys",
     ),
     ANTHROPIC(
         prefValue = "ANTHROPIC",
@@ -120,6 +121,7 @@ enum class AiProvider(
         supportsWebSearch = false,
         supportsModelsFetch = false,
         isFreeTier = false,
+        apiKeyUrl = "https://console.anthropic.com/settings/keys",
     ),
     CUSTOM(
         prefValue = "CUSTOM",
@@ -132,12 +134,13 @@ enum class AiProvider(
         supportsWebSearch = false,
         supportsModelsFetch = true,
         isFreeTier = false,
+        apiKeyUrl = "",
     );
 
     companion object {
         fun fromPref(value: String?): AiProvider {
             val clean = value?.trim().orEmpty()
-            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: GEMINI
+            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: OPENROUTER
         }
     }
 }
@@ -171,27 +174,16 @@ enum class ScreenCaptureMode(
     val labelAr: String,
     val subtitleAr: String,
 ) {
-    ACCESSIBILITY_FIRST(
-        prefValue = "ACCESSIBILITY_FIRST",
-        labelAr = "تلقائي ذكي (إمكانية الوصول أولاً)",
-        subtitleAr = "يستخدم إمكانية الوصول مباشرة، وإن لم تكن مفعّلة يطلب لقطة واحدة بمشاركة الشاشة",
-    ),
-    ACCESSIBILITY_ONLY(
-        prefValue = "ACCESSIBILITY_ONLY",
-        labelAr = "إمكانية الوصول فقط",
-        subtitleAr = "يلتقط بضغطة واحدة عبر خدمة تسهيل الوصول دون نافذة مشاركة الشاشة",
-    ),
     MEDIA_PROJECTION_SINGLE_FRAME(
         prefValue = "MEDIA_PROJECTION_SINGLE_FRAME",
         labelAr = "مشاركة الشاشة لمرة واحدة",
-        subtitleAr = "يلتقط إطاراً واحداً ويحرر الجلسة فوراً دون إبقاء أيقونة تسجيل",
+        subtitleAr = "يلتقط إطاراً واحداً ويحرر الجلسة فوراً دون الحاجة لإمكانية الوصول",
     );
 
     companion object {
         fun fromPref(value: String?): ScreenCaptureMode {
-            val clean = value?.trim().orEmpty()
-            return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) }
-                ?: ACCESSIBILITY_FIRST
+            // Backward-compatible mapping: legacy accessibility values safely resolve to MediaProjection.
+            return MEDIA_PROJECTION_SINGLE_FRAME
         }
     }
 }
@@ -267,15 +259,16 @@ data class PreferencesSnapshot(
     val isDarkTheme: Boolean = false,
     val removeHamza: Boolean = false,
     val riddlesModeEnabled: Boolean = false,
+    val multiAnswerModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
-    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val selectedProvider: AiProvider = AiProvider.OPENROUTER,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val providerFetchedModels: Map<AiProvider, List<String>> = emptyMap(),
     val providerModelsFetchedAtMs: Map<AiProvider, Long> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
-    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,
     val pillAlpha: Float = 0.94f,
@@ -295,7 +288,11 @@ data class PreferencesSnapshot(
     val activeModelName: String
         get() {
             val saved = providerModels[selectedProvider]?.trim().orEmpty()
-            return if (selectedProvider == AiProvider.GEMINI) saved else saved.ifEmpty { selectedProvider.defaultModel }
+            return if (selectedProvider == AiProvider.GEMINI || selectedProvider == AiProvider.OPENROUTER) {
+                saved
+            } else {
+                saved.ifEmpty { selectedProvider.defaultModel }
+            }
         }
 
     val activeBaseUrl: String

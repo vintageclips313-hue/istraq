@@ -6,6 +6,7 @@ import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.model.MatchRiddleRuleUseCase
+import com.example.domain.model.RiddleRulesProvider
 import com.example.domain.repository.AiRequestConfig
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -19,6 +20,7 @@ class GatewayRouter(
     private val anthropicClient: AiProviderClient,
     private val sttEngine: SpeechToTextEngine,
     private val letterValidator: ArabicLetterValidator,
+    private val riddleRulesProvider: RiddleRulesProvider? = null,
     private val onDiagnosticLog: ((String) -> Unit)? = null,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : VoiceAssistantGateway {
@@ -55,12 +57,13 @@ class GatewayRouter(
                 emitDiagnostic(config, failRes)
                 return@withContext failRes
             }
-            val sysInstruction = buildSystemInstruction(contextHint, config, isVision = false)
+            val resolvedConfig = resolveRiddleRuleFromText(config, transcript)
+            val sysInstruction = buildSystemInstruction(contextHint, resolvedConfig, isVision = false)
             val userPrompt = buildUserPrompt(spokenText = transcript, contextHint = contextHint, isVision = false)
             val result = executeWithValidation(
                 payload = QueryPayload.Text(transcript),
                 prompt = userPrompt,
-                config = config.copy(systemInstruction = sysInstruction),
+                config = resolvedConfig.copy(systemInstruction = sysInstruction),
                 startMs = startMs,
                 onPartialAnswer = onPartialAnswer,
             )
@@ -123,12 +126,11 @@ class GatewayRouter(
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         val validImages = images.filter { it.isNotEmpty() }
-        val hasAudio = audioBytes != null && audioBytes.isNotEmpty()
         var effectiveContext = contextHint
         var payloadToSend: QueryPayload? = null
         var spokenTranscript: String? = null
 
-        if (hasAudio && audioBytes != null) {
+        if (audioBytes != null && audioBytes.isNotEmpty()) {
             if (config.provider == AiProvider.GEMINI && config.voiceInputMode == VoiceInputMode.DIRECT_AUDIO) {
                 payloadToSend = QueryPayload.MultiModal(images = validImages, audioBytes = audioBytes)
             } else {
@@ -162,8 +164,13 @@ class GatewayRouter(
             else -> QueryPayload.Text(spokenTranscript ?: effectiveContext.ifBlank { "حلّل الطلب" })
         }
 
+        val resolvedConfig = if (!spokenTranscript.isNullOrBlank()) {
+            resolveRiddleRuleFromText(config, "$effectiveContext $spokenTranscript")
+        } else {
+            config
+        }
         val isVision = validImages.isNotEmpty()
-        val sysInstruction = buildSystemInstruction(effectiveContext, config, isVision = isVision)
+        val sysInstruction = buildSystemInstruction(effectiveContext, resolvedConfig, isVision = isVision)
         val userPrompt = buildString {
             append(buildUserPrompt(spokenText = spokenTranscript, contextHint = effectiveContext, isVision = isVision))
             if (validImages.size > 1) {
@@ -176,7 +183,7 @@ class GatewayRouter(
         val result = executeWithValidation(
             payload = finalPayload,
             prompt = userPrompt,
-            config = config.copy(systemInstruction = sysInstruction),
+            config = resolvedConfig.copy(systemInstruction = sysInstruction),
             startMs = startMs,
             onPartialAnswer = onPartialAnswer,
         )
@@ -253,7 +260,11 @@ class GatewayRouter(
     ): Result<String> = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         val trimmedModel = modelName.trim()
-        val effectiveModel = if (provider == AiProvider.GEMINI) trimmedModel else trimmedModel.ifEmpty { provider.defaultModel }
+        val effectiveModel = if (provider == AiProvider.GEMINI || provider == AiProvider.OPENROUTER) {
+            trimmedModel
+        } else {
+            trimmedModel.ifEmpty { provider.defaultModel }
+        }
         if (effectiveModel.isEmpty()) {
             return@withContext Result.failure(
                 IllegalArgumentException("اختر نموذج ${provider.displayNameAr} أولاً قبل اختبار الاتصال.")
@@ -337,8 +348,22 @@ class GatewayRouter(
         appendLine()
         appendLine("قواعد الإخراج الصارمة:")
         appendLine("- \"answer\": أقصر جواب مباشر ومحدد فقط دون شرح أو مقدمات، فصل الكلمات المتعددة بفاصلة عربية واحدة (، ) وليس (/)، وأرقام إنجليزية (0-9) فقط.")
+        if (config.multiAnswerModeEnabled) {
+            appendLine("- وضع الأجوبة المتعددة مفعّل: إذا توفرت أكثر من إجابة صحيحة أو محتملة للسؤال، ضع الإجابة الأرجح في \"answer\" وضع جميع الإجابات البديلة الممكنة (حتى 6 إجابات مختلفة دون تكرار) داخل مصفوفة \"alternatives\".")
+        }
         appendLine("- \"topic\": المجال الفعلي للسؤال؛ وإن خرج عن الدليل اكتب المجال الجديد مباشرة.")
         append("أرجع JSON فقط: {\"heard\":\"...\",\"topic\":\"...\",\"check\":\"...\",\"answer\":\"...\",\"alternatives\":[]}")
+    }
+
+    private fun resolveRiddleRuleFromText(config: AiRequestConfig, queryText: String): AiRequestConfig {
+        if (!config.riddlesModeEnabled || riddleRulesProvider == null || queryText.isBlank()) return config
+        val match = riddleRulesProvider.matchWithDiagnostics(queryText)
+        if (match.hint.isBlank()) return config
+        return config.copy(
+            matchedRiddleType = match.matchedTypeName,
+            matchedRiddleFile = match.matchedFileName.ifBlank { "riddles_reference.json" },
+            riddleHint = match.hint,
+        )
     }
 
     fun buildUserPrompt(
@@ -383,7 +408,7 @@ class GatewayRouter(
         val riddleType = if (config.riddlesModeEnabled) config.matchedRiddleType else "disabled"
         val riddleFile = if (config.riddlesModeEnabled) config.matchedRiddleFile.ifBlank { "none" } else "disabled"
         onDiagnosticLog?.invoke(
-            "REQ riddles=${config.riddlesModeEnabled} match=$riddleType file=$riddleFile model=$modelLabel search=$searchFlag thinking=${config.thinkingMode.name} elapsed=${result.elapsedMs}ms status=$statusLabel"
+            "REQ riddles=${config.riddlesModeEnabled} multi=${config.multiAnswerModeEnabled} match=$riddleType file=$riddleFile model=$modelLabel search=$searchFlag thinking=${config.thinkingMode.name} elapsed=${result.elapsedMs}ms status=$statusLabel"
         )
     }
 

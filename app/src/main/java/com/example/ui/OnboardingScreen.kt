@@ -99,6 +99,7 @@ fun OnboardingScreen(
     uiState: MainUiState,
     onSkipAll: () -> Unit,
     onOpenApiKeyPage: () -> Unit,
+    onOpenProviderKeyUrl: (String) -> Unit = { _ -> onOpenApiKeyPage() },
     onReadClipboard: () -> String,
     onSaveProviderConfig: (ProviderTier, AiProvider, String, String) -> Unit,
     onFinish: () -> Unit,
@@ -217,7 +218,10 @@ fun OnboardingScreen(
                                     onApiKeyChange = { apiKeyInput = it },
                                     onCustomBaseUrlChange = { customBaseUrlInput = it },
                                     onToggleShowKey = { showKey = !showKey },
-                                    onOpenBrowser = onOpenApiKeyPage,
+                                    onOpenBrowser = {
+                                        val url = selectedProvider.apiKeyUrl
+                                        if (url.isNotBlank()) onOpenProviderKeyUrl(url) else onOpenApiKeyPage()
+                                    },
                                     onPasteFromClipboard = {
                                         val pasted = onReadClipboard().trim()
                                         if (pasted.isNotEmpty()) {
@@ -455,12 +459,12 @@ private fun OnboardingApiKeyStep(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "نوصي بـ Gemini للبداية",
+                            text = "مقترح للبداية: OpenRouter",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = c.gold,
                         )
                         Text(
-                            text = "باقة مجانية تدعم الصوت، الصور، والبحث",
+                            text = "مفتاح واحد للوصول لنماذج مجانية (:free) ومدفوعة",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -492,7 +496,10 @@ private fun OnboardingApiKeyStep(
             }
         }
 
-        IstraqProviderSummaryCard(provider = selectedProvider)
+        IstraqProviderSummaryCard(
+            provider = selectedProvider,
+            onOpenApiKeyUrl = { onOpenBrowser() },
+        )
 
         IstraqCard {
             if (selectedProvider == AiProvider.CUSTOM) {

@@ -12,6 +12,8 @@ import com.example.domain.security.InputValidation
 import com.example.domain.security.RequestRateLimiter
 import com.example.domain.security.SecurityRedactor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -37,7 +39,18 @@ class OpenAiCompatibleClient(
         val provider = config.provider
         val baseUrl = if (provider == AiProvider.CUSTOM) config.customBaseUrl.trim() else provider.defaultBaseUrl
         val apiKey = config.apiKey.trim()
-        val modelName = InputValidation.sanitizeModelName(config.modelName).ifEmpty { provider.defaultModel }
+        val modelName = InputValidation.sanitizeModelName(config.modelName).let {
+            if (provider == AiProvider.OPENROUTER) it else it.ifEmpty { provider.defaultModel }
+        }
+        if (modelName.isEmpty()) {
+            return VoiceQueryResult(
+                answer = "اختر نموذج ${provider.displayNameAr} أولاً من قائمة النماذج (يمكنك تفعيل فلتر المجاني فقط).",
+                topic = "تنبيه",
+                elapsedMs = 0L,
+                isError = true,
+                modelUsed = "",
+            )
+        }
 
         if (baseUrl.isEmpty()) {
             return VoiceQueryResult("يرجى إدخال Base URL للمزوّد المخصّص", "عام", elapsedMs = 0L, isError = true, modelUsed = modelName)
@@ -155,6 +168,7 @@ class OpenAiCompatibleClient(
                     respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
+                            currentCoroutineContext().ensureActive()
                             val trimmed = line?.trim().orEmpty()
                             if (!trimmed.startsWith("data:")) continue
                             val data = trimmed.removePrefix("data:").trim()
@@ -165,7 +179,7 @@ class OpenAiCompatibleClient(
                                 val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
                                 if (partial.isNotEmpty() && partial != lastEmitted) {
                                     lastEmitted = partial
-                                    onPartialText?.invoke(partial)
+                                    onPartialText(partial)
                                 }
                             }
                         }
@@ -237,6 +251,10 @@ class OpenAiCompatibleClient(
         if (cleanKey.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $cleanKey")
         }
+        if (provider == AiProvider.OPENROUTER) {
+            reqBuilder.header("HTTP-Referer", "https://istraq.app")
+            reqBuilder.header("X-Title", "Istraq Assistant")
+        }
         return runCatching {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
@@ -247,7 +265,15 @@ class OpenAiCompatibleClient(
                         val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
                         if (id.isNotEmpty()) add(id)
                     }
-                }.distinct().take(60)
+                }.distinct().let { list ->
+                    if (provider == AiProvider.OPENROUTER) {
+                        val free = list.filter { it.endsWith(":free", ignoreCase = true) }
+                        val paid = list.filterNot { it.endsWith(":free", ignoreCase = true) }
+                        (free + paid).take(400)
+                    } else {
+                        list.take(200)
+                    }
+                }
                 if (fetched.isEmpty()) provider.suggestedModels else fetched
             }
         }

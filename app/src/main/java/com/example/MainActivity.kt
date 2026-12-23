@@ -242,9 +242,7 @@ class MainActivity : ComponentActivity() {
                             launchOverlaySettings(overlayLauncher)
                         },
                         onOpenAccessibilitySettings = {
-                            runCatching {
-                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            }
+                            // Accessibility service removed for Play Protect compliance.
                         },
                         onOpenAppInfoSettings = {
                             runCatching {
@@ -333,15 +331,29 @@ class MainActivity : ComponentActivity() {
                                 startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://aistudio.google.com/app/apikey"),
+                                        Uri.parse("https://openrouter.ai/keys"),
                                     )
                                 )
                             }.onFailure {
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "تعذر فتح المتصفح، افتح aistudio.google.com/app/apikey يدوياً",
+                                    "تعذر فتح المتصفح، افتح openrouter.ai/keys يدوياً",
                                     Toast.LENGTH_SHORT,
                                 ).show()
+                            }
+                        },
+                        onOpenProviderKeyUrl = { url ->
+                            val clean = url.trim()
+                            if (clean.startsWith("https://")) {
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
+                                }.onFailure {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "تعذر فتح المتصفح، انسخ الرابط يدوياً",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             }
                         },
                         onReadClipboard = { viewModel.readClipboardText() },
@@ -350,7 +362,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onFinishOnboarding = { viewModel.completeOnboarding() },
                         onReplayOnboarding = { viewModel.openOnboardingReplay() },
-                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
+                        onToggleRiddlesMode = { enabled -> viewModel.setRiddlesModeEnabled(enabled) },
+                        onToggleMultiAnswerMode = { enabled -> viewModel.setMultiAnswerModeEnabled(enabled) },
+                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, multiAnswerModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
                             viewModel.saveAllSettings(
                                 providerTier = providerTier,
                                 provider = provider,
@@ -364,6 +378,7 @@ class MainActivity : ComponentActivity() {
                                 pillAlpha = pillAlpha,
                                 removeHamza = removeHamza,
                                 riddlesModeEnabled = riddlesModeEnabled,
+                                multiAnswerModeEnabled = multiAnswerModeEnabled,
                                 useGoogleSearch = useSearch,
                                 thinkingMode = thinkingMode,
                                 autoStopOnSilence = autoStop,

@@ -141,7 +141,7 @@ class IstraqPhase2AuditTest {
                         onFetchModels = { _, _, _ -> },
                         onTestConnection = { _, _, _, _ -> },
                         onProviderChanged = {},
-                        onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                        onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                         initialTabIndex = 1,
                     )
                 }
@@ -167,6 +167,7 @@ class IstraqPhase2AuditTest {
             IstraqTheme(darkTheme = false) {
                 IstraqDashboardScreen(
                     uiState = MainUiState(
+                        selectedProvider = AiProvider.GEMINI,
                         isOnboardingCompleted = true,
                         isServiceRunning = false,
                     ),
@@ -201,7 +202,7 @@ class IstraqPhase2AuditTest {
                     onSaveOnboardingProviderConfig = { _, _, _, _ -> },
                     onFinishOnboarding = {},
                     onReplayOnboarding = {},
-                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     isDarkTheme = false,
                     onToggleTheme = { themeToggles++ },
                 )
@@ -506,7 +507,7 @@ class IstraqPhase2AuditTest {
         controller.destroy()
         shadowOf(Looper.getMainLooper()).idle()
         val viewFields = listOf(
-            "pillView", "pillParams", "pillBackground", "micSection", "statusDot",
+            "pillView", "splitCapsuleView", "pillParams", "pillBackground", "micSection", "statusDot",
             "micIconView", "pillLabel", "pillDivider", "pillVisionButton", "barsContainer",
             "resultCardView", "resultCardParams", "topicBadge", "latencyText", "hamzaChip",
             "screenshotBtn", "correctionBanner", "answerTextView", "heardTextView",

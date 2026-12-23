@@ -32,7 +32,6 @@ import com.example.domain.sync.SyncPreferences
 import com.example.domain.sync.SyncUiState
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.service.FloatingAssistantService
-import com.example.service.IstraqAccessibilityService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -64,15 +63,16 @@ data class MainUiState(
     val removeHamza: Boolean = false,
     val isDarkTheme: Boolean = false,
     val riddlesModeEnabled: Boolean = false,
+    val multiAnswerModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
-    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val selectedProvider: AiProvider = AiProvider.OPENROUTER,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
     val providerFetchedModels: Map<AiProvider, List<String>> = emptyMap(),
     val providerModelsFetchedAtMs: Map<AiProvider, Long> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
-    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
+    val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME,
     val showScreenshotInPill: Boolean = true,
     val pillScale: Float = 1.0f,
     val pillAlpha: Float = 0.94f,
@@ -160,13 +160,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val runtimeFlagsFlow = combine(
         _permissions,
         overlayStateHolder.isFloatingServiceRunning,
-        overlayStateHolder.isAccessibilityConnected,
         _lastCrashLog,
-    ) { permissions, isRunning, isAccessibility, crashLog ->
+    ) { permissions, isRunning, crashLog ->
         RuntimeBundle(
             permissions = permissions,
             isRunning = isRunning,
-            isAccessibility = isAccessibility || IstraqAccessibilityService.isConnected,
+            isAccessibility = false,
             crashLog = crashLog,
         )
     }
@@ -185,6 +184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isDarkTheme = snapshot.isDarkTheme,
             removeHamza = snapshot.removeHamza,
             riddlesModeEnabled = snapshot.riddlesModeEnabled,
+            multiAnswerModeEnabled = snapshot.multiAnswerModeEnabled,
             providerTier = snapshot.providerTier,
             selectedProvider = snapshot.selectedProvider,
             providerApiKeys = snapshot.providerApiKeys,
@@ -231,10 +231,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return MainUiState(
             permissions = readPermissions(app),
             isServiceRunning = overlayStateHolder.isFloatingRunning,
-            isAccessibilityEnabled = overlayStateHolder.isAccessibilityConnected.value || IstraqAccessibilityService.isConnected,
+            isAccessibilityEnabled = false,
             isDarkTheme = snap.isDarkTheme,
             removeHamza = snap.removeHamza,
             riddlesModeEnabled = snap.riddlesModeEnabled,
+            multiAnswerModeEnabled = snap.multiAnswerModeEnabled,
             providerTier = snap.providerTier,
             selectedProvider = snap.selectedProvider,
             providerApiKeys = snap.providerApiKeys,
@@ -267,7 +268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissions() {
         _permissions.value = readPermissions(getApplication())
-        overlayStateHolder.setAccessibilityConnected(IstraqAccessibilityService.isConnected)
+        overlayStateHolder.setAccessibilityConnected(false)
         _lastCrashLog.value = crashLogManager.readCrashLog()
         _voskReady.value = offlineSttChecker.isVoskModelAvailable()
     }
@@ -671,6 +672,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pillAlpha: Float,
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
+        multiAnswerModeEnabled: Boolean = prefsRepo.currentSnapshot().multiAnswerModeEnabled,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
@@ -684,16 +686,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customBaseUrl = customBaseUrl,
         )
         prefsRepo.setVoiceInputMode(voiceInputMode)
-        prefsRepo.setScreenCaptureMode(screenCaptureMode)
+        prefsRepo.setScreenCaptureMode(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME)
         prefsRepo.setShowScreenshotInPill(showScreenshotInPill)
         prefsRepo.setPillScale(pillScale)
         prefsRepo.setPillAlpha(pillAlpha)
         prefsRepo.setRemoveHamza(removeHamza)
         prefsRepo.setRiddlesModeEnabled(riddlesModeEnabled)
+        prefsRepo.setMultiAnswerModeEnabled(multiAnswerModeEnabled)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
         prefsRepo.setThinkingMode(thinkingMode)
         prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
         prefsRepo.setManualTopic(manualTopic)
+    }
+
+    fun setRiddlesModeEnabled(enabled: Boolean) {
+        prefsRepo.setRiddlesModeEnabled(enabled)
+    }
+
+    fun setMultiAnswerModeEnabled(enabled: Boolean) {
+        prefsRepo.setMultiAnswerModeEnabled(enabled)
     }
 
     fun setDarkTheme(isDark: Boolean) {

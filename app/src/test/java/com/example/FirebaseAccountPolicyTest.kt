@@ -100,7 +100,7 @@ class FirebaseAccountPolicyTest {
         assertFalse(createMap.containsKey("email"))
         assertEquals("AUTO_SMART", createMap["thinkingMode"])
         assertEquals("STT_FIRST", createMap["voiceInputMode"])
-        assertEquals("ACCESSIBILITY_FIRST", createMap["screenCaptureMode"])
+        assertEquals("MEDIA_PROJECTION_SINGLE_FRAME", createMap["screenCaptureMode"])
         assertEquals(60, (createMap["manualTopic"] as String).length)
         assertEquals(1_000_000L, createMap["totalQuestionsCount"])
 

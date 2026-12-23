@@ -84,10 +84,12 @@ import com.example.domain.usecase.ManageSessionContextUseCase
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import com.example.ui.components.IstraqBrandMark
+import com.example.ui.components.IstraqCard
 import com.example.ui.components.IstraqPrimaryButton
 import com.example.ui.components.IstraqQuickActionTile
 import com.example.ui.components.IstraqSecondaryButton
 import com.example.ui.components.IstraqStatusPill
+import com.example.ui.components.IstraqToggleRow
 import com.example.ui.components.IstraqTone
 import com.example.ui.components.LargeHistorySection
 import com.example.ui.components.PermissionPromptRow
@@ -144,10 +146,13 @@ fun IstraqDashboardScreen(
     onClearConnectionTest: () -> Unit,
     onSkipOnboarding: () -> Unit,
     onOpenAiStudioKeyPage: () -> Unit,
+    onOpenProviderKeyUrl: (String) -> Unit = { _ -> onOpenAiStudioKeyPage() },
     onReadClipboard: () -> String,
     onSaveOnboardingProviderConfig: (ProviderTier, AiProvider, String, String) -> Unit,
     onFinishOnboarding: () -> Unit,
     onReplayOnboarding: () -> Unit,
+    onToggleRiddlesMode: (Boolean) -> Unit = {},
+    onToggleMultiAnswerMode: (Boolean) -> Unit = {},
     onSaveAllSettings: (
         providerTier: ProviderTier,
         provider: AiProvider,
@@ -161,6 +166,7 @@ fun IstraqDashboardScreen(
         pillAlpha: Float,
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
+        multiAnswerModeEnabled: Boolean,
         useGoogleSearch: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
@@ -186,6 +192,7 @@ fun IstraqDashboardScreen(
             uiState = uiState,
             onSkipAll = onSkipOnboarding,
             onOpenApiKeyPage = onOpenAiStudioKeyPage,
+            onOpenProviderKeyUrl = onOpenProviderKeyUrl,
             onReadClipboard = onReadClipboard,
             onSaveProviderConfig = onSaveOnboardingProviderConfig,
             onFinish = onFinishOnboarding,
@@ -245,11 +252,12 @@ fun IstraqDashboardScreen(
                 scope.launch { snackbarHostState.showSnackbar("تم حذف جميع البيانات المحلية") }
             },
             onOpenAiStudioKeyPage = onOpenAiStudioKeyPage,
+            onOpenProviderKeyUrl = onOpenProviderKeyUrl,
             onReadClipboard = onReadClipboard,
             onFetchModels = onFetchModels,
             onTestConnection = onTestConnection,
             onProviderChanged = onClearConnectionTest,
-            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
+            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, multiAnswerModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
                 onSaveAllSettings(
                     providerTier,
                     provider,
@@ -263,6 +271,7 @@ fun IstraqDashboardScreen(
                     pillAlpha,
                     removeHamza,
                     riddlesModeEnabled,
+                    multiAnswerModeEnabled,
                     useSearch,
                     thinkingMode,
                     autoStop,
@@ -311,6 +320,8 @@ fun IstraqDashboardScreen(
                             onRequestMicPermission = onRequestMicPermission,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onOpenAiSettings = { openSettingsTab(0) },
+                            onToggleRiddlesMode = onToggleRiddlesMode,
+                            onToggleMultiAnswerMode = onToggleMultiAnswerMode,
                         )
 
                         DashboardQuickHub(
@@ -478,31 +489,41 @@ private fun DashboardPrimaryDeck(
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onOpenAiSettings: () -> Unit,
+    onToggleRiddlesMode: (Boolean) -> Unit = {},
+    onToggleMultiAnswerMode: (Boolean) -> Unit = {},
 ) {
     val c = IstraqTheme.colors
+    val riddleActive = uiState.riddlesModeEnabled
     val activeModel = remember(uiState.selectedProvider, uiState.providerModels) {
         val saved = uiState.providerModels[uiState.selectedProvider].orEmpty().trim()
-        if (uiState.selectedProvider == AiProvider.GEMINI) saved
+        if (uiState.selectedProvider == AiProvider.GEMINI || uiState.selectedProvider == AiProvider.OPENROUTER) saved
         else saved.ifEmpty { uiState.selectedProvider.defaultModel }
     }
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Calm centered hero launch stage
+        // Launch stage visibly shifts to a focused matte-gold frame when Riddle Mode is ON
         Surface(
             shape = RoundedCornerShape(IstraqRadius.sheet),
-            color = c.surface,
-            border = BorderStroke(1.dp, c.hairline),
+            color = if (riddleActive) c.goldSoft else c.surface,
+            border = BorderStroke(if (riddleActive) 1.5.dp else 1.dp, if (riddleActive) c.gold else c.hairline),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 30.dp),
+                    .padding(horizontal = 24.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (riddleActive) {
+                    IstraqStatusPill(
+                        label = "وضع الألغاز نشط",
+                        tone = IstraqTone.GOLD,
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -546,11 +567,11 @@ private fun DashboardPrimaryDeck(
                         Surface(
                             onClick = onOpenAiSettings,
                             shape = RoundedCornerShape(IstraqRadius.pill),
-                            color = c.goldSoft,
+                            color = c.surface,
                             border = BorderStroke(1.dp, c.goldBorder),
                         ) {
                             Text(
-                                text = "اختر نموذج Gemini من الإعدادات",
+                                text = "اختر نموذج ${uiState.selectedProvider.displayNameAr} من الإعدادات",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.gold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -559,13 +580,11 @@ private fun DashboardPrimaryDeck(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
                 if (!uiState.isServiceRunning) {
                     IstraqPrimaryButton(
-                        text = "تشغيل استراق",
+                        text = if (riddleActive) "تشغيل وضع الألغاز" else "تشغيل استراق",
                         icon = Icons.Rounded.PlayArrow,
-                        height = 58.dp,
+                        height = 56.dp,
                         onClick = onStartFloatingClick,
                         modifier = Modifier.testTag("start_floating_button"),
                     )
@@ -574,7 +593,7 @@ private fun DashboardPrimaryDeck(
                         text = "إيقاف استراق",
                         icon = Icons.Rounded.Stop,
                         tone = IstraqTone.ERROR,
-                        height = 58.dp,
+                        height = 56.dp,
                         onClick = onStopFloatingClick,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -607,6 +626,38 @@ private fun DashboardPrimaryDeck(
             }
         }
 
+        // Dedicated Riddle Mode & Multi-Answer quick controls
+        IstraqCard(
+            borderColor = if (riddleActive) c.gold else c.hairline,
+            containerColor = if (riddleActive) c.goldSoft else c.surface,
+        ) {
+            IstraqToggleRow(
+                title = "وضع الألغاز",
+                subtitle = if (riddleActive) {
+                    "مفعّل — يرسل تعليمات نوع اللغز المطابق فقط (مثل بحر حرب)"
+                } else {
+                    "فعّله لتخصيص التصميم وإرسال قواعد الألغاز بدقة"
+                },
+                checked = riddleActive,
+                testTag = "dashboard_riddles_mode_switch",
+                icon = Icons.Outlined.AutoStories,
+                onCheckedChange = onToggleRiddlesMode,
+            )
+            HorizontalDivider(thickness = 1.dp, color = c.hairline)
+            IstraqToggleRow(
+                title = "أجوبة متعددة",
+                subtitle = if (uiState.multiAnswerModeEnabled) {
+                    "يعرض كل الأجوبة المحتملة لتختار الأنسب"
+                } else {
+                    "يعرض الإجابة الأرجح مباشرة"
+                },
+                checked = uiState.multiAnswerModeEnabled,
+                testTag = "dashboard_multi_answer_switch",
+                icon = Icons.Outlined.Key,
+                onCheckedChange = onToggleMultiAnswerMode,
+            )
+        }
+
         // Hairline-framed compact status row (preserves compact_status_bar testTag)
         Column(
             modifier = Modifier
@@ -625,8 +676,11 @@ private fun DashboardPrimaryDeck(
                 IstraqStatusPill(label = uiState.manualTopic, tone = IstraqTone.GOLD)
                 IstraqStatusPill(label = uiState.activeGuideLabel, tone = IstraqTone.NEUTRAL)
                 IstraqStatusPill(label = "${uiState.learnedExamples.size} مثال", tone = IstraqTone.NEUTRAL)
-                if (uiState.riddlesModeEnabled) {
-                    IstraqStatusPill(label = "وضع الألغاز", tone = IstraqTone.INFO)
+                if (riddleActive) {
+                    IstraqStatusPill(label = "ألغاز", tone = IstraqTone.GOLD)
+                }
+                if (uiState.multiAnswerModeEnabled) {
+                    IstraqStatusPill(label = "أجوبة متعددة", tone = IstraqTone.INFO)
                 }
                 if (isSignedIn && syncEnabled) {
                     IstraqStatusPill(label = "مزامنة", tone = IstraqTone.INFO)

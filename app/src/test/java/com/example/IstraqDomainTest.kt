@@ -343,7 +343,8 @@ class IstraqDomainTest {
         assertEquals(ThinkingMode.AUTO_SMART, ThinkingMode.fromPref(null))
         assertEquals(ThinkingMode.AUTO_SMART, ThinkingMode.fromPref("AUTO_SMART"))
         assertEquals(ThinkingMode.FAST, ThinkingMode.fromPref("FAST"))
-        assertEquals(ScreenCaptureMode.ACCESSIBILITY_FIRST, ScreenCaptureMode.fromPref(null))
+        assertEquals(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME, ScreenCaptureMode.fromPref(null))
+        assertEquals(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME, ScreenCaptureMode.fromPref("ACCESSIBILITY_FIRST"))
         assertEquals(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME, ScreenCaptureMode.fromPref("MEDIA_PROJECTION_SINGLE_FRAME"))
     }
 
@@ -670,7 +671,7 @@ class IstraqDomainTest {
             modelName = "gpt-4o-mini",
             elapsedMs = 420L,
         )
-        assertEquals("تحقق من مفتاح الذكاء الاصطناعي (HTTP 401)", authHttp.userMessage)
+        assertEquals("مفتاح API غير صالح أو بلا صلاحية (HTTP 401)", authHttp.userMessage)
         assertTrue(authHttp.technicalDetails.contains("401"))
         assertTrue(authHttp.technicalDetails.contains("420 ms"))
 
@@ -878,7 +879,13 @@ class IstraqDomainTest {
         )
 
         // Disabled by default: provider never called, systemInstruction completely clean
-        val prefs = FakePreferencesRepository(PreferencesSnapshot(riddlesModeEnabled = false, useGoogleSearch = true))
+        val prefs = FakePreferencesRepository(
+            PreferencesSnapshot(
+                selectedProvider = AiProvider.GEMINI,
+                riddlesModeEnabled = false,
+                useGoogleSearch = true,
+            )
+        )
         val uc = ProcessVoiceQuestionUseCase(
             preferencesRepository = prefs,
             voiceAssistantGateway = realRouter,
@@ -1033,16 +1040,25 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `defaults enable local stt, warm ivory light theme, and empty gemini model without hardcoded suggestions`() {
+    fun `defaults enable local stt, warm ivory light theme, openrouter default, and empty gemini model without hardcoded suggestions`() {
         val snapshot = PreferencesSnapshot()
         assertEquals(VoiceInputMode.STT_FIRST, VoiceInputMode.fromPref(null))
         assertEquals(VoiceInputMode.STT_FIRST, snapshot.voiceInputMode)
-        assertEquals(ScreenCaptureMode.ACCESSIBILITY_FIRST, snapshot.screenCaptureMode)
+        assertEquals(ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME, snapshot.screenCaptureMode)
+        assertEquals(AiProvider.OPENROUTER, snapshot.selectedProvider)
         assertFalse(snapshot.isDarkTheme)
+        assertFalse(snapshot.multiAnswerModeEnabled)
+        assertEquals("", AiProvider.OPENROUTER.defaultModel)
+        assertTrue(AiProvider.OPENROUTER.suggestedModels.isEmpty())
         assertEquals("", AiProvider.GEMINI.defaultModel)
         assertTrue(AiProvider.GEMINI.suggestedModels.isEmpty())
         assertEquals("", snapshot.activeModelName)
-        val selectedSnap = snapshot.copy(providerModels = mapOf(AiProvider.GEMINI to "gemini-custom-selected"))
+        val selectedOpenRouter = snapshot.copy(providerModels = mapOf(AiProvider.OPENROUTER to "meta-llama/llama-3.3-70b-instruct:free"))
+        assertEquals("meta-llama/llama-3.3-70b-instruct:free", selectedOpenRouter.activeModelName)
+        val selectedSnap = snapshot.copy(
+            selectedProvider = AiProvider.GEMINI,
+            providerModels = mapOf(AiProvider.GEMINI to "gemini-custom-selected"),
+        )
         assertEquals("gemini-custom-selected", selectedSnap.activeModelName)
     }
 
@@ -1159,6 +1175,7 @@ class IstraqDomainTest {
 
         val prefs = FakePreferencesRepository(
             PreferencesSnapshot(
+                selectedProvider = AiProvider.GEMINI,
                 riddlesModeEnabled = true,
                 voiceInputMode = VoiceInputMode.STT_FIRST,
             )

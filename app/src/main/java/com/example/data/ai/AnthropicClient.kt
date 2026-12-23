@@ -10,6 +10,8 @@ import com.example.domain.security.InputValidation
 import com.example.domain.security.RequestRateLimiter
 import com.example.domain.security.SecurityRedactor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -132,6 +134,7 @@ class AnthropicClient(
                     respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
+                            currentCoroutineContext().ensureActive()
                             val trimmed = line?.trim().orEmpty()
                             if (!trimmed.startsWith("data:")) continue
                             val data = trimmed.removePrefix("data:").trim()
@@ -142,7 +145,7 @@ class AnthropicClient(
                                 val partial = AiResponseParser.extractPartialAnswer(buffer.toString())
                                 if (partial.isNotEmpty() && partial != lastEmitted) {
                                     lastEmitted = partial
-                                    onPartialText?.invoke(partial)
+                                    onPartialText(partial)
                                 }
                             }
                         }

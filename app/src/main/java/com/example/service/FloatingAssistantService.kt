@@ -59,6 +59,12 @@ class FloatingAssistantService : Service() {
     private lateinit var overlayController: OverlayController
 
     private var vadMonitorJob: Job? = null
+    private var activeRequestJob: Job? = null
+    private var activeCaptureJob: Job? = null
+    @Volatile
+    private var isServiceDestroyed: Boolean = false
+    @Volatile
+    private var lastPartialEmitMs: Long = 0L
     private var usingLiveSpeechRecognizer: Boolean = false
     private var isDiscussionVoiceActive: Boolean = false
     private var isDiscussionUsingStt: Boolean = false
@@ -143,6 +149,8 @@ class FloatingAssistantService : Service() {
             AppContainer.preferencesRepository.state.collectLatest { snapshot ->
                 overlayController.setShowScreenshotButton(snapshot.showScreenshotInPill)
                 overlayController.setPillStyle(snapshot.pillScale, snapshot.pillAlpha)
+                overlayController.setRiddlesModeActive(snapshot.riddlesModeEnabled)
+                overlayController.setMultiAnswerModeActive(snapshot.multiAnswerModeEnabled)
             }
         }
         setRunningState(true)
@@ -170,6 +178,7 @@ class FloatingAssistantService : Service() {
     }
 
     private fun startForegroundCompat(includeMediaProjection: Boolean = false): Boolean {
+        if (isServiceDestroyed) return false
         if (ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
@@ -287,14 +296,18 @@ class FloatingAssistantService : Service() {
     }
 
     private fun solveFromSpokenText(spokenText: String) {
+        activeRequestJob?.cancel()
+        lastPartialEmitMs = 0L
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
-        serviceScope.launch {
+        var requestJob: Job? = null
+        requestJob = serviceScope.launch {
             try {
                 val result = AppContainer.processVoiceQuestionUseCase.processSpokenText(
                     spokenText = spokenText,
                     onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
                 )
+                if (isServiceDestroyed) return@launch
                 presentResult(
                     answer = result.answer,
                     topic = result.topic,
@@ -307,13 +320,18 @@ class FloatingAssistantService : Service() {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isServiceDestroyed) return@launch
                 AppContainer.crashLogManager.recordNonFatal("solveFromSpokenText", t)
                 val err = sanitizeThrowable(t, "تعذر معالجة السؤال النصي")
                 presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails, heard = spokenText)
             } finally {
-                overlayController.setPillState(PillState.IDLE)
+                if (activeRequestJob === requestJob) {
+                    activeRequestJob = null
+                    if (!isServiceDestroyed) overlayController.setPillState(PillState.IDLE)
+                }
             }
         }
+        activeRequestJob = requestJob
     }
 
     private fun stopQuestionRecordingAndSolve() {
@@ -327,16 +345,20 @@ class FloatingAssistantService : Service() {
             return
         }
 
+        activeRequestJob?.cancel()
+        lastPartialEmitMs = 0L
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
 
-        serviceScope.launch {
+        var requestJob: Job? = null
+        requestJob = serviceScope.launch {
             try {
                 val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
                 val result = AppContainer.processVoiceQuestionUseCase(
                     audioBytes = audioBytes,
                     onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
                 )
+                if (isServiceDestroyed) return@launch
                 presentResult(
                     answer = result.answer,
                     topic = result.topic,
@@ -349,14 +371,19 @@ class FloatingAssistantService : Service() {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isServiceDestroyed) return@launch
                 AppContainer.crashLogManager.recordNonFatal("stopQuestionRecordingAndSolve", t)
                 val err = sanitizeThrowable(t, "تعذر إرسال التسجيل الصوتي")
                 presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
             } finally {
                 audioRecorder.deleteFile(audioFile)
-                overlayController.setPillState(PillState.IDLE)
+                if (activeRequestJob === requestJob) {
+                    activeRequestJob = null
+                    if (!isServiceDestroyed) overlayController.setPillState(PillState.IDLE)
+                }
             }
         }
+        activeRequestJob = requestJob
     }
 
     private fun handleApproveClick() {
@@ -376,6 +403,10 @@ class FloatingAssistantService : Service() {
     private fun handleMisheardIgnoreClick() {
         vadMonitorJob?.cancel()
         vadMonitorJob = null
+        activeRequestJob?.cancel()
+        activeRequestJob = null
+        activeCaptureJob?.cancel()
+        activeCaptureJob = null
         pendingCorrectionContext = null
         if (usingLiveSpeechRecognizer || isDiscussionUsingStt) {
             offlineSttEngine.cancel()
@@ -510,10 +541,12 @@ class FloatingAssistantService : Service() {
             return
         }
 
+        activeRequestJob?.cancel()
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
 
-        serviceScope.launch {
+        var requestJob: Job? = null
+        requestJob = serviceScope.launch {
             try {
                 val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
                 val correction = AppContainer.processVoiceQuestionUseCase.processCorrectionAudio(
@@ -523,6 +556,7 @@ class FloatingAssistantService : Service() {
                     wrongAnswer = ctx.wrongAnswer,
                     existingRejected = ctx.existingRejected,
                 )
+                if (isServiceDestroyed) return@launch
                 if (correction.isError) {
                     presentErrorCard(
                         message = correction.answer,
@@ -537,14 +571,19 @@ class FloatingAssistantService : Service() {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isServiceDestroyed) return@launch
                 AppContainer.crashLogManager.recordNonFatal("stopCorrectionRecordingAndSave", t)
                 val err = sanitizeThrowable(t, "تعذر حفظ التصحيح الصوتي")
                 presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails, heard = ctx.heard)
             } finally {
                 audioRecorder.deleteFile(audioFile)
-                overlayController.setPillState(PillState.IDLE)
+                if (activeRequestJob === requestJob) {
+                    activeRequestJob = null
+                    if (!isServiceDestroyed) overlayController.setPillState(PillState.IDLE)
+                }
             }
         }
+        activeRequestJob = requestJob
     }
 
     private fun handleToggleHamzaClick() {
@@ -566,64 +605,16 @@ class FloatingAssistantService : Service() {
 
     private fun handleScreenshotClick() {
         if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
-        val captureMode = AppContainer.preferencesRepository.currentSnapshot().screenCaptureMode
-        when (captureMode) {
-            ScreenCaptureMode.ACCESSIBILITY_ONLY -> {
-                if (!IstraqAccessibilityService.isConnected) {
-                    overlayController.showAccessibilityActivationAlert {
-                        runCatching {
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(intent)
-                        }
-                    }
-                    return
-                }
-                captureSingleFrameViaAccessibilityAndSolve()
-            }
-
-            ScreenCaptureMode.ACCESSIBILITY_FIRST -> {
-                if (IstraqAccessibilityService.isConnected) {
-                    captureSingleFrameViaAccessibilityAndSolve()
-                } else {
-                    captureSingleFrameViaMediaProjectionAndSolve()
-                }
-            }
-
-            ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME -> {
-                captureSingleFrameViaMediaProjectionAndSolve()
-            }
-        }
-    }
-
-    private fun captureSingleFrameViaAccessibilityAndSolve() {
-        AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
-        overlayController.setPillState(PillState.SENDING)
-        serviceScope.launch {
-            try {
-                overlayController.setOverlayVisibleForScreenshot(false)
-                delay(170L)
-                val jpegBytes = IstraqAccessibilityService.captureSingleFrameJpeg()
-                overlayController.setOverlayVisibleForScreenshot(true)
-                solveCapturedJpeg(jpegBytes)
-            } catch (ce: CancellationException) {
-                overlayController.setOverlayVisibleForScreenshot(true)
-                throw ce
-            } catch (t: Throwable) {
-                overlayController.setOverlayVisibleForScreenshot(true)
-                AppContainer.crashLogManager.recordNonFatal("captureSingleFrameAccessibility", t)
-                val err = sanitizeThrowable(t, getString(R.string.vision_capture_failed))
-                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
-                overlayController.setPillState(PillState.IDLE)
-            }
-        }
+        captureSingleFrameViaMediaProjectionAndSolve()
     }
 
     private fun captureSingleFrameViaMediaProjectionAndSolve() {
+        if (activeCaptureJob?.isActive == true) return
+        activeRequestJob?.cancel()
+        lastPartialEmitMs = 0L
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
-        serviceScope.launch {
+        activeCaptureJob = serviceScope.launch {
             try {
                 overlayController.setOverlayVisibleForScreenshot(false)
                 val permIntent = Intent(this@FloatingAssistantService, ScreenCapturePermissionActivity::class.java).apply {
@@ -634,6 +625,7 @@ class FloatingAssistantService : Service() {
                 val grant = withTimeoutOrNull(30_000L) {
                     AppContainer.overlayStateHolder.mediaProjectionGrants.first()
                 }
+                if (isServiceDestroyed) return@launch
                 if (grant == null || grant.resultCode != Activity.RESULT_OK || grant.data == null) {
                     overlayController.setOverlayVisibleForScreenshot(true)
                     AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
@@ -647,7 +639,9 @@ class FloatingAssistantService : Service() {
                 }
 
                 delay(180L)
-                startForegroundCompat(includeMediaProjection = true)
+                if (!startForegroundCompat(includeMediaProjection = true)) {
+                    throw IllegalStateException("تعذر ترقية الخدمة لالتقاط الشاشة")
+                }
                 val jpegBytes = try {
                     screenCaptureHelper.captureSingleFrameJpeg(
                         resultCode = grant.resultCode,
@@ -655,21 +649,28 @@ class FloatingAssistantService : Service() {
                     )
                 } finally {
                     // Revert immediately so no permanent screen-recording indicator stays active
-                    startForegroundCompat(includeMediaProjection = false)
+                    if (!isServiceDestroyed) startForegroundCompat(includeMediaProjection = false)
                 }
+                if (isServiceDestroyed) return@launch
                 overlayController.setOverlayVisibleForScreenshot(true)
                 solveCapturedJpeg(jpegBytes)
             } catch (ce: CancellationException) {
-                startForegroundCompat(includeMediaProjection = false)
-                overlayController.setOverlayVisibleForScreenshot(true)
+                if (!isServiceDestroyed) {
+                    startForegroundCompat(includeMediaProjection = false)
+                    overlayController.setOverlayVisibleForScreenshot(true)
+                }
                 throw ce
             } catch (t: Throwable) {
-                startForegroundCompat(includeMediaProjection = false)
-                overlayController.setOverlayVisibleForScreenshot(true)
-                AppContainer.crashLogManager.recordNonFatal("captureSingleFrameMediaProjection", t)
-                val err = sanitizeThrowable(t, getString(R.string.vision_capture_failed))
-                presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
-                overlayController.setPillState(PillState.IDLE)
+                if (!isServiceDestroyed) {
+                    startForegroundCompat(includeMediaProjection = false)
+                    overlayController.setOverlayVisibleForScreenshot(true)
+                    AppContainer.crashLogManager.recordNonFatal("captureSingleFrameMediaProjection", t)
+                    val err = sanitizeThrowable(t, getString(R.string.vision_capture_failed))
+                    presentErrorCard(err.userMessage, technicalDetails = err.technicalDetails)
+                    overlayController.setPillState(PillState.IDLE)
+                }
+            } finally {
+                activeCaptureJob = null
             }
         }
     }
@@ -708,9 +709,13 @@ class FloatingAssistantService : Service() {
     }
 
     private fun handleStreamingPartial(partial: String) {
+        if (isServiceDestroyed) return
         if (AppContainer.overlayStateHolder.overlayState.value !is AssistantOverlayState.Processing) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPartialEmitMs < PARTIAL_EMIT_MIN_INTERVAL_MS) return
         val clean = partial.trim()
         if (clean.isEmpty()) return
+        lastPartialEmitMs = now
         val removeHamza = AppContainer.preferencesRepository.currentSnapshot().removeHamza
         val formatted = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
         if (formatted.isNotBlank()) {
@@ -831,59 +836,12 @@ class FloatingAssistantService : Service() {
             Toast.makeText(this, "الحد الأقصى 3 صور إضافية", Toast.LENGTH_SHORT).show()
             return
         }
-
-        val captureMode = AppContainer.preferencesRepository.currentSnapshot().screenCaptureMode
-        when (captureMode) {
-            ScreenCaptureMode.ACCESSIBILITY_ONLY -> {
-                if (!IstraqAccessibilityService.isConnected) {
-                    overlayController.showAccessibilityActivationAlert {
-                        runCatching {
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(intent)
-                        }
-                    }
-                    return
-                }
-                captureExtraDiscussScreenshotViaAccessibility()
-            }
-
-            ScreenCaptureMode.ACCESSIBILITY_FIRST -> {
-                if (IstraqAccessibilityService.isConnected) {
-                    captureExtraDiscussScreenshotViaAccessibility()
-                } else {
-                    captureExtraDiscussScreenshotViaMediaProjection()
-                }
-            }
-
-            ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME -> {
-                captureExtraDiscussScreenshotViaMediaProjection()
-            }
-        }
-    }
-
-    private fun captureExtraDiscussScreenshotViaAccessibility() {
-        serviceScope.launch {
-            try {
-                overlayController.setOverlayVisibleForScreenshot(false)
-                delay(170L)
-                val jpegBytes = IstraqAccessibilityService.captureSingleFrameJpeg()
-                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
-                onExtraDiscussionImageCaptured(jpegBytes)
-            } catch (ce: CancellationException) {
-                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
-                throw ce
-            } catch (t: Throwable) {
-                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
-                AppContainer.crashLogManager.recordNonFatal("captureExtraDiscussAccessibility", t)
-                Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
-            }
-        }
+        captureExtraDiscussScreenshotViaMediaProjection()
     }
 
     private fun captureExtraDiscussScreenshotViaMediaProjection() {
-        serviceScope.launch {
+        if (activeCaptureJob?.isActive == true) return
+        activeCaptureJob = serviceScope.launch {
             try {
                 overlayController.setOverlayVisibleForScreenshot(false)
                 val permIntent = Intent(this@FloatingAssistantService, ScreenCapturePermissionActivity::class.java).apply {
@@ -894,6 +852,7 @@ class FloatingAssistantService : Service() {
                 val grant = withTimeoutOrNull(30_000L) {
                     AppContainer.overlayStateHolder.mediaProjectionGrants.first()
                 }
+                if (isServiceDestroyed) return@launch
                 if (grant == null || grant.resultCode != Activity.RESULT_OK || grant.data == null) {
                     overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
                     Toast.makeText(
@@ -905,26 +864,35 @@ class FloatingAssistantService : Service() {
                 }
 
                 delay(180L)
-                startForegroundCompat(includeMediaProjection = true)
+                if (!startForegroundCompat(includeMediaProjection = true)) {
+                    throw IllegalStateException("تعذر ترقية الخدمة لالتقاط الشاشة")
+                }
                 val jpegBytes = try {
                     screenCaptureHelper.captureSingleFrameJpeg(
                         resultCode = grant.resultCode,
                         data = grant.data,
                     )
                 } finally {
-                    startForegroundCompat(includeMediaProjection = false)
+                    if (!isServiceDestroyed) startForegroundCompat(includeMediaProjection = false)
                 }
+                if (isServiceDestroyed) return@launch
                 overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
                 onExtraDiscussionImageCaptured(jpegBytes)
             } catch (ce: CancellationException) {
-                startForegroundCompat(includeMediaProjection = false)
-                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                if (!isServiceDestroyed) {
+                    startForegroundCompat(includeMediaProjection = false)
+                    overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                }
                 throw ce
             } catch (t: Throwable) {
-                startForegroundCompat(includeMediaProjection = false)
-                overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
-                AppContainer.crashLogManager.recordNonFatal("captureExtraDiscussMediaProjection", t)
-                Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
+                if (!isServiceDestroyed) {
+                    startForegroundCompat(includeMediaProjection = false)
+                    overlayController.setOverlayVisibleForScreenshot(true, restoreResultCard = true)
+                    AppContainer.crashLogManager.recordNonFatal("captureExtraDiscussMediaProjection", t)
+                    Toast.makeText(this@FloatingAssistantService, getString(R.string.vision_capture_failed), Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                activeCaptureJob = null
             }
         }
     }
@@ -954,9 +922,12 @@ class FloatingAssistantService : Service() {
         if (cleanNote.isEmpty() && audioBytes == null && attachedExtras.isEmpty()) return
         if (AppContainer.overlayStateHolder.overlayState.value is AssistantOverlayState.Processing) return
 
+        activeRequestJob?.cancel()
+        lastPartialEmitMs = 0L
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Processing)
         overlayController.setPillState(PillState.SENDING)
-        serviceScope.launch {
+        var requestJob: Job? = null
+        requestJob = serviceScope.launch {
             try {
                 val result = AppContainer.processVoiceQuestionUseCase.discussAnswer(
                     previousQuestion = current.heard,
@@ -967,6 +938,7 @@ class FloatingAssistantService : Service() {
                     discussionAudioBytes = audioBytes,
                     onPartialAnswer = { chunk -> handleStreamingPartial(chunk) },
                 )
+                if (isServiceDestroyed) return@launch
                 extraDiscussionImages.clear()
                 overlayController.setDiscussExtraImageCount(0)
                 presentResult(
@@ -982,6 +954,7 @@ class FloatingAssistantService : Service() {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (isServiceDestroyed) return@launch
                 AppContainer.crashLogManager.recordNonFatal("handleDiscussSubmit", t)
                 val err = sanitizeThrowable(t, "تعذر تحديث الإجابة")
                 presentErrorCard(
@@ -990,9 +963,13 @@ class FloatingAssistantService : Service() {
                     heard = current.heard,
                 )
             } finally {
-                overlayController.setPillState(PillState.IDLE)
+                if (activeRequestJob === requestJob) {
+                    activeRequestJob = null
+                    if (!isServiceDestroyed) overlayController.setPillState(PillState.IDLE)
+                }
             }
         }
+        activeRequestJob = requestJob
     }
 
     private fun presentResult(
@@ -1188,7 +1165,13 @@ class FloatingAssistantService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         vadMonitorJob?.cancel()
+        vadMonitorJob = null
+        activeRequestJob?.cancel()
+        activeRequestJob = null
+        activeCaptureJob?.cancel()
+        activeCaptureJob = null
         setRunningState(false)
         AppContainer.overlayStateHolder.updateOverlayState(AssistantOverlayState.Idle)
         serviceScope.cancel()
@@ -1208,6 +1191,7 @@ class FloatingAssistantService : Service() {
         private const val VAD_SPEECH_THRESHOLD = 1300
         private const val VAD_SILENCE_THRESHOLD = 850
         private const val VAD_SILENCE_DURATION_MS = 1500L
+        private const val PARTIAL_EMIT_MIN_INTERVAL_MS = 65L
         private const val MAX_EXTRA_DISCUSSION_IMAGES = 3
     }
 }

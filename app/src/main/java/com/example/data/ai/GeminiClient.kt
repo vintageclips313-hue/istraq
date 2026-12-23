@@ -535,7 +535,7 @@ class GeminiClient(
         )
     }
 
-    private fun executeRestStreamCall(
+    private suspend fun executeRestStreamCall(
         payload: QueryPayload,
         promptText: String,
         systemInstruction: String,
@@ -677,6 +677,7 @@ class GeminiClient(
             respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
+                    currentCoroutineContext().ensureActive()
                     val trimmed = line?.trim().orEmpty()
                     if (!trimmed.startsWith("data:")) continue
                     val dataJson = trimmed.removePrefix("data:").trim()

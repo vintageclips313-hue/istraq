@@ -53,11 +53,7 @@ class ScreenCaptureHelper(private val context: Context) {
         }
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                projection.registerCallback(callback, handler)
-            } else {
-                projection.registerCallback(callback, handler)
-            }
+            projection.registerCallback(callback, handler)
 
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             imageReader = reader
@@ -65,6 +61,9 @@ class ScreenCaptureHelper(private val context: Context) {
             val capturedBitmap = withTimeoutOrNull(3500L) {
                 suspendCancellableCoroutine<Bitmap?> { cont ->
                     val completed = AtomicBoolean(false)
+                    cont.invokeOnCancellation {
+                        runCatching { reader.setOnImageAvailableListener(null, null) }
+                    }
                     reader.setOnImageAvailableListener({ r ->
                         if (!completed.compareAndSet(false, true)) return@setOnImageAvailableListener
                         r.setOnImageAvailableListener(null, null)
@@ -74,9 +73,13 @@ class ScreenCaptureHelper(private val context: Context) {
                             try {
                                 val plane = image.planes[0]
                                 val buffer = plane.buffer
+                                buffer.rewind()
                                 val pixelStride = plane.pixelStride
                                 val rowStride = plane.rowStride
-                                val rowPadding = rowStride - pixelStride * width
+                                if (pixelStride <= 0) {
+                                    throw IllegalStateException("Invalid pixelStride: $pixelStride")
+                                }
+                                val rowPadding = (rowStride - pixelStride * width).coerceAtLeast(0)
                                 val rawBitmap = Bitmap.createBitmap(
                                     width + rowPadding / pixelStride,
                                     height,

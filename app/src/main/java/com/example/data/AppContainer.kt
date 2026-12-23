@@ -44,6 +44,7 @@ object AppContainer {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(28, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -157,6 +158,7 @@ object AppContainer {
                 anthropicClient = anthropicClient,
                 sttEngine = sttEngine,
                 letterValidator = arabicLetterValidator,
+                riddleRulesProvider = riddleRulesRepository,
                 onDiagnosticLog = diagnosticLogger,
                 nowMs = { SystemClock.elapsedRealtime() },
             )

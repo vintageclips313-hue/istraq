@@ -71,7 +71,8 @@ class OverlayController(
     private val secondaryTypeface: Typeface =
         ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
 
-    private var pillView: LinearLayout? = null
+    private var pillView: FrameLayout? = null
+    private var splitCapsuleView: SplitCapsuleFloatingView? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var pillBackground: GradientDrawable? = null
     private var micSection: LinearLayout? = null
@@ -90,6 +91,8 @@ class OverlayController(
     private var isOverDismissTarget: Boolean = false
 
     private var showScreenshotButton: Boolean = true
+    private var riddlesModeActive: Boolean = false
+    private var multiAnswerModeActive: Boolean = false
     private var targetPillScale: Float = 1.0f
     private var targetPillAlpha: Float = 0.94f
 
@@ -148,6 +151,7 @@ class OverlayController(
             if (currentState != PillState.RECORDING && currentState != PillState.CORRECTION_RECORDING) return
             val amp = runCatching { amplitudeProvider() }.getOrDefault(0).coerceIn(0, 32767)
             val norm = (amp / 14000f).coerceIn(0.14f, 1.0f)
+            splitCapsuleView?.updateAmplitude(norm)
             val multipliers = floatArrayOf(0.55f, 1.0f, 0.78f, 0.45f)
             waveBars.forEachIndexed { index, bar ->
                 val targetHeight = dp(6 + (14 * norm * multipliers[index]).roundToInt())
@@ -169,7 +173,17 @@ class OverlayController(
 
     fun setShowScreenshotButton(visible: Boolean) = runOnMain {
         showScreenshotButton = visible
+        splitCapsuleView?.setShowScreenshotHalf(visible)
         applySplitVisibility()
+    }
+
+    fun setRiddlesModeActive(active: Boolean) = runOnMain {
+        riddlesModeActive = active
+        splitCapsuleView?.setRiddlesMode(active)
+    }
+
+    fun setMultiAnswerModeActive(active: Boolean) = runOnMain {
+        multiAnswerModeActive = active
     }
 
     fun setPillStyle(scale: Float, alpha: Float) = runOnMain {
@@ -186,9 +200,10 @@ class OverlayController(
 
     private fun applySplitVisibility() {
         val showSplit = showScreenshotButton && currentState == PillState.IDLE
-        pillDivider?.visibility = if (showSplit) View.VISIBLE else View.GONE
+        pillDivider?.visibility = View.GONE
         pillVisionButton?.visibility = if (showSplit) View.VISIBLE else View.GONE
         screenshotBtn?.visibility = if (showScreenshotButton) View.VISIBLE else View.GONE
+        splitCapsuleView?.setShowScreenshotHalf(showScreenshotButton)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -205,119 +220,69 @@ class OverlayController(
             return@runOnMain
         }
 
-        val bg = GradientDrawable().apply {
-            cornerRadius = dp(28).toFloat()
-            setColor(OverlayColors.OBSIDIAN_PILL_BG)
-            setStroke(dp(1), OverlayColors.GOLD_STROKE_SOFT)
+        // Animated Concept 3 Split Capsule brand mark IS the floating button itself.
+        val capsuleView = SplitCapsuleFloatingView(context).apply {
+            setRiddlesMode(riddlesModeActive)
+            setShowScreenshotHalf(showScreenshotButton)
+            layoutParams = FrameLayout.LayoutParams(dp(104), dp(54))
         }
-        pillBackground = bg
+        splitCapsuleView = capsuleView
 
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            background = bg
-            elevation = dp(10).toFloat()
+        val root = FrameLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             scaleX = targetPillScale
             scaleY = targetPillScale
             alpha = targetPillAlpha
+            elevation = dp(10).toFloat()
         }
+        root.addView(capsuleView)
 
-        val micHalf = LinearLayout(context).apply {
+        val touchRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            minimumWidth = dp(48)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            contentDescription = context.getString(R.string.pill_idle)
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutParams = FrameLayout.LayoutParams(dp(104), dp(54))
         }
-        micSection = micHalf
 
-        val dotBg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(OverlayColors.GOLD_PRIMARY)
-        }
-        val dot = View(context).apply {
-            background = dotBg
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                marginEnd = dp(6)
-            }
-        }
-        statusDot = dot
-        micHalf.addView(dot)
-
-        val micIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_pill_mic)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(5)
-            }
-        }
-        micIconView = micIcon
-        micHalf.addView(micIcon)
-
-        val bars = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(20)
-            ).apply {
-                marginEnd = dp(6)
-            }
-        }
-        waveBars.clear()
-        repeat(4) { idx ->
-            val bar = View(context).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(2).toFloat()
-                    setColor(OverlayColors.CRIMSON)
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(3), dp(8)).apply {
-                    if (idx < 3) marginEnd = dp(3)
-                }
-            }
-            waveBars.add(bar)
-            bars.addView(bar)
-        }
-        barsContainer = bars
-        micHalf.addView(bars)
-
-        val label = TextView(context).apply {
-            text = context.getString(R.string.pill_idle)
-            setTextColor(OverlayColors.TEXT_PRIMARY)
-            textSize = 14f
-            typeface = camelBold
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-        }
-        pillLabel = label
-        micHalf.addView(label)
-
-        root.addView(micHalf)
-
-        val divider = View(context).apply {
-            setBackgroundColor(0x88C7AB70.toInt())
-            layoutParams = LinearLayout.LayoutParams(dp(1), dp(26))
-        }
-        pillDivider = divider
-        root.addView(divider)
-
+        // Left half of the Split Capsule -> Screenshot capture (MediaProjection)
         val visionHalf = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             contentDescription = context.getString(R.string.action_screenshot)
         }
-        val camIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_pill_screenshot)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-        }
-        visionHalf.addView(camIcon)
         pillVisionButton = visionHalf
-        root.addView(visionHalf)
+        touchRow.addView(visionHalf)
+
+        val divider = View(context).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(26))
+        }
+        pillDivider = divider
+        touchRow.addView(divider)
+
+        // Right half of the Split Capsule -> Voice / Mic toggle
+        val micHalf = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            minimumWidth = dp(48)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            contentDescription = context.getString(R.string.pill_idle)
+        }
+        micSection = micHalf
+        touchRow.addView(micHalf)
+
+        root.addView(touchRow)
+
+        // Keep legacy references detached & valid for state sync / reflection safety
+        pillBackground = GradientDrawable().apply { cornerRadius = dp(28).toFloat() }
+        statusDot = View(context)
+        micIconView = ImageView(context)
+        barsContainer = LinearLayout(context).apply { visibility = View.GONE }
+        waveBars.clear()
+        pillLabel = TextView(context).apply { visibility = View.GONE }
 
         val metrics = context.resources.displayMetrics
         val params = WindowManager.LayoutParams(
@@ -598,6 +563,13 @@ class OverlayController(
         pulseAnimator?.cancel()
         pulseAnimator = null
         statusDot?.alpha = 1f
+        splitCapsuleView?.updateState(state)
+        micSection?.contentDescription = when (state) {
+            PillState.IDLE -> context.getString(R.string.pill_idle)
+            PillState.RECORDING -> context.getString(R.string.pill_recording)
+            PillState.CORRECTION_RECORDING -> context.getString(R.string.pill_correction_recording)
+            PillState.SENDING -> context.getString(R.string.pill_sending)
+        }
 
         val bg = pillBackground ?: return
         val dot = statusDot ?: return
@@ -946,10 +918,10 @@ class OverlayController(
             return
         }
         val labelPrefix = TextView(context).apply {
-            text = "بدائل:"
-            textSize = 12f
-            typeface = secondaryTypeface
-            setTextColor(OverlayColors.TEXT_SECONDARY)
+            text = if (multiAnswerModeActive) "اختر الإجابة:" else "بدائل:"
+            textSize = 12.5f
+            typeface = if (multiAnswerModeActive) camelBold else secondaryTypeface
+            setTextColor(if (multiAnswerModeActive) OverlayColors.GOLD_PRIMARY else OverlayColors.TEXT_SECONDARY)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, dp(8), 0)
         }
@@ -958,16 +930,16 @@ class OverlayController(
         alternatives.forEach { alt ->
             val chip = TextView(context).apply {
                 text = alt
-                textSize = 13f
+                textSize = if (multiAnswerModeActive) 13.5f else 13f
                 typeface = camelBold
                 setTextColor(OverlayColors.GOLD_PRIMARY)
                 gravity = Gravity.CENTER
                 minHeight = dp(48)
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
-                    setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
-                    setStroke(dp(1), 0x66C7AB70.toInt())
+                    setColor(if (multiAnswerModeActive) OverlayColors.GOLD_SOFT_BG else OverlayColors.OBSIDIAN_SURFACE_SOFT)
+                    setStroke(dp(1), if (multiAnswerModeActive) OverlayColors.GOLD_PRIMARY else 0x66C7AB70.toInt())
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1079,7 +1051,7 @@ class OverlayController(
                 if (isDiscussOpen && isDiscussTextOpen && edit.isAttachedToWindow) {
                     runCatching {
                         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                        imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                        imm.showSoftInput(edit, 0)
                     }
                 }
             }, 80L)
@@ -1873,6 +1845,7 @@ class OverlayController(
         dismissTargetView = null
         dismissTargetBg = null
         dismissTargetIcon = null
+        splitCapsuleView = null
         pendingAccessibilityAction = null
     }
 

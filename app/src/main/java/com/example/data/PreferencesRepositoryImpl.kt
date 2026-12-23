@@ -294,6 +294,11 @@ class PreferencesRepositoryImpl(
         notifySyncSettingChanged()
     }
 
+    override fun setMultiAnswerModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MULTI_ANSWER_MODE_ENABLED, enabled).apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
     override fun setProviderTier(tier: ProviderTier) {
         prefs.edit().putString(KEY_PROVIDER_TIER, tier.prefValue).apply()
         _state.value = buildSnapshotFromCache()
@@ -734,7 +739,11 @@ class PreferencesRepositoryImpl(
         val apiKeys = keyCipherStore.getAllKeys()
         val models = AiProvider.entries.associateWith { provider ->
             val stored = prefs.getString(keyForProviderModel(provider), "")?.trim().orEmpty()
-            if (provider == AiProvider.GEMINI) stored else stored.ifEmpty { provider.defaultModel }
+            if (provider == AiProvider.GEMINI || provider == AiProvider.OPENROUTER) {
+                stored
+            } else {
+                stored.ifEmpty { provider.defaultModel }
+            }
         }
         val fetchedModelsMap = AiProvider.entries.associateWith { provider ->
             readFetchedModels(provider)
@@ -747,6 +756,7 @@ class PreferencesRepositoryImpl(
             isDarkTheme = prefs.getBoolean(KEY_DARK_THEME, false),
             removeHamza = prefs.getBoolean(KEY_REMOVE_HAMZA, false),
             riddlesModeEnabled = prefs.getBoolean(KEY_RIDDLES_MODE_ENABLED, false),
+            multiAnswerModeEnabled = prefs.getBoolean(KEY_MULTI_ANSWER_MODE_ENABLED, false),
             providerTier = ProviderTier.fromPref(prefs.getString(KEY_PROVIDER_TIER, null)),
             selectedProvider = selectedProvider,
             providerApiKeys = apiKeys,
@@ -866,6 +876,7 @@ class PreferencesRepositoryImpl(
         private const val KEY_ROOM_MIGRATED_V1 = "room_migrated_v1"
         private const val KEY_REMOVE_HAMZA = "remove_hamza"
         private const val KEY_RIDDLES_MODE_ENABLED = "riddles_mode_enabled"
+        private const val KEY_MULTI_ANSWER_MODE_ENABLED = "multi_answer_mode_enabled"
         private const val KEY_PROVIDER_TIER = "provider_tier"
         private const val KEY_LEGACY_API_KEY = "api_key"
         private const val KEY_LEGACY_MODEL_NAME = "model_name"

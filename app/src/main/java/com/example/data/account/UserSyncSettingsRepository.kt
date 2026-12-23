@@ -38,7 +38,7 @@ data class UserSyncSettings(
     val useLocalOcrForImages: Boolean = false,
     val thinkingMode: String = ThinkingMode.AUTO_SMART.prefValue,
     val voiceInputMode: String = VoiceInputMode.STT_FIRST.prefValue,
-    val screenCaptureMode: String = ScreenCaptureMode.ACCESSIBILITY_FIRST.prefValue,
+    val screenCaptureMode: String = ScreenCaptureMode.MEDIA_PROJECTION_SINGLE_FRAME.prefValue,
     val autoStopOnSilence: Boolean = true,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val totalQuestionsCount: Long = 0L,
@@ -238,7 +238,7 @@ class UserSyncSettingsRepository(
     }
 
     suspend fun saveSettings(settings: UserSyncSettings): Result<Unit> {
-        return saveSettingsResolved(settings).map { Unit }
+        return saveSettingsResolved(settings).map { }
     }
 
     /**

@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Unifies shared runtime state across FloatingAssistantService, IstraqTileService,
- * IstraqAccessibilityService, ScreenCapturePermissionActivity, and UI ViewModels.
+ * ScreenCapturePermissionActivity, and UI ViewModels.
  */
 class OverlayStateHolder {
     data class MediaProjectionGrant(

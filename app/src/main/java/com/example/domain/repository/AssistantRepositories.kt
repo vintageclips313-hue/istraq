@@ -20,6 +20,7 @@ interface PreferencesRepository {
     fun setDarkTheme(isDark: Boolean)
     fun setRemoveHamza(removeHamza: Boolean)
     fun setRiddlesModeEnabled(enabled: Boolean)
+    fun setMultiAnswerModeEnabled(enabled: Boolean) {}
     fun setProviderTier(tier: ProviderTier)
     fun setManualTopic(topic: String)
     fun setUseGoogleSearch(enabled: Boolean)
@@ -75,7 +76,7 @@ interface PreferencesRepository {
 }
 
 data class AiRequestConfig(
-    val provider: AiProvider = AiProvider.GEMINI,
+    val provider: AiProvider = AiProvider.OPENROUTER,
     val apiKey: String = "",
     val modelName: String = "",
     val customBaseUrl: String = "",
@@ -88,6 +89,7 @@ data class AiRequestConfig(
     val activeTopicRuleText: String = "",
     val activeTopicLetterRule: String = "",
     val riddlesModeEnabled: Boolean = false,
+    val multiAnswerModeEnabled: Boolean = false,
     val matchedRiddleType: String = "disabled",
     val matchedRiddleFile: String = "disabled",
     val riddleHint: String = "",

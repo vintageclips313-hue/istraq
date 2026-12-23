@@ -361,6 +361,7 @@ class ProcessVoiceQuestionUseCase(
             activeTopicRuleText = activeRuleText,
             activeTopicLetterRule = activeLetterRule,
             riddlesModeEnabled = snapshot.riddlesModeEnabled,
+            multiAnswerModeEnabled = snapshot.multiAnswerModeEnabled,
             matchedRiddleType = riddleMatch.matchedTypeName,
             matchedRiddleFile = riddleMatch.matchedFileName.ifBlank {
                 if (snapshot.riddlesModeEnabled) "riddles_reference.json" else "disabled"

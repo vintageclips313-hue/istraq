@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -47,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -684,17 +688,17 @@ fun IstraqToggleRow(
 }
 
 fun AiProvider.summaryAr(): String = when (this) {
-    AiProvider.GEMINI -> "الأفضل للبداية، يدعم الصوت المباشر، تحليل الصور، وبحث Google المباشر مع باقة مجانية سخية."
-    AiProvider.OPENAI -> "دقة عالية جداً في التحليل واللغة العربية مع دعم قوي للصور، يتطلب رصيداً مدفوعاً."
-    AiProvider.OPENROUTER -> "بوابة واحدة للوصول إلى عشرات النماذج (المجانية والمدفوعة) بمفتاح واحد."
+    AiProvider.OPENROUTER -> "موصى به للبداية — بوابة واحدة لعشرات النماذج المجانية (:free) والمدفوعة بمفتاح واحد. يعتمد على STT للصوت."
+    AiProvider.GEMINI -> "يدعم الصوت المباشر، تحليل الصور، وبحث Google المباشر مع باقة مجانية سخية."
     AiProvider.GROQ -> "استجابة فائقة السرعة مثالية للأسئلة اللحظية، ويوفر حصة مجانية يومية."
+    AiProvider.OPENAI -> "دقة عالية جداً في التحليل واللغة العربية مع دعم قوي للصور، يتطلب رصيداً مدفوعاً."
     AiProvider.ANTHROPIC -> "قوي في الفهم الدقيق والاستدلال المعقّد وتحليل الصور، يتطلب مفتاحاً مدفوعاً."
     AiProvider.CUSTOM -> "اتصل بأي خادم متوافق مع واجهة OpenAI عبر رابط Base URL مخصّص."
 }
 
 fun AiProvider.capabilityTagsAr(): List<String> = buildList {
     if (isFreeTier) add("باقة مجانية") else add("مدفوع")
-    if (supportsDirectAudio) add("صوت مباشر") else add("يعتمد على STT")
+    if (supportsDirectAudio) add("صوت مباشر") else add("STT أولاً")
     if (supportsVision) add("تحليل صور")
     if (supportsWebSearch) add("بحث مباشر")
 }
@@ -704,6 +708,7 @@ fun AiProvider.capabilityTagsAr(): List<String> = buildList {
 fun IstraqProviderSummaryCard(
     provider: AiProvider,
     modifier: Modifier = Modifier,
+    onOpenApiKeyUrl: ((String) -> Unit)? = null,
 ) {
     val c = IstraqTheme.colors
     Surface(
@@ -733,6 +738,46 @@ fun IstraqProviderSummaryCard(
                         else -> IstraqTone.NEUTRAL
                     }
                     IstraqStatusPill(label = tag, tone = tone)
+                }
+            }
+            if (provider.apiKeyUrl.isNotBlank() && onOpenApiKeyUrl != null) {
+                Surface(
+                    onClick = { onOpenApiKeyUrl(provider.apiKeyUrl) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.goldSoft,
+                    border = BorderStroke(1.dp, c.goldBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("provider_get_key_link_${provider.prefValue.lowercase()}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "احصل على مفتاح ${provider.displayNameAr}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = c.gold,
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = provider.apiKeyUrl.removePrefix("https://"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInBrowser,
+                            contentDescription = "فتح رابط المفتاح",
+                            tint = c.gold,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
