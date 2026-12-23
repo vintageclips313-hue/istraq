@@ -83,7 +83,7 @@ class FirebaseAccountPolicyTest {
             removeHamza = true,
             riddlesModeEnabled = true,
             useGoogleSearch = false,
-            useLocalOcrForImages = true,
+            useLocalOcrForImages = false,
             thinkingMode = "INVALID_VALUE",
             voiceInputMode = "INVALID_VOICE",
             screenCaptureMode = "INVALID_CAPTURE",
@@ -121,6 +121,7 @@ class FirebaseAccountPolicyTest {
         assertEquals(PreferencesSnapshot.MODE_AUTO, settings.manualTopic)
         assertTrue(settings.removeHamza)
         assertTrue(settings.riddlesModeEnabled)
+        assertFalse(settings.useLocalOcrForImages)
         assertEquals("user_1", settings.userId)
     }
 

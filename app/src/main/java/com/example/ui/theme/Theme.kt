@@ -105,7 +105,7 @@ private val DarkSemanticColors = IstraqSemanticColors(
     onGold = DarkBackground,
 )
 
-val LocalIstraqColors = staticCompositionLocalOf { DarkSemanticColors }
+val LocalIstraqColors = staticCompositionLocalOf { LightSemanticColors }
 
 object IstraqSpacing {
     val xs = 4.dp
@@ -129,14 +129,14 @@ object IstraqRadius {
 }
 
 private val LightEditorialScheme = lightColorScheme(
-    primary = LightGoldPrimary,
-    onPrimary = Color.White,
+    primary = LightTextPrimary,
+    onPrimary = LightBackground,
     primaryContainer = LightGoldSoft,
     onPrimaryContainer = LightGoldPrimary,
-    secondary = EmeraldLightTheme,
+    secondary = LightGoldPrimary,
     onSecondary = Color.White,
-    secondaryContainer = EmeraldLightSoft,
-    onSecondaryContainer = EmeraldLightTheme,
+    secondaryContainer = LightGoldSoft,
+    onSecondaryContainer = LightGoldPrimary,
     tertiary = InfoLightTheme,
     onTertiary = Color.White,
     tertiaryContainer = InfoLightSoft,
@@ -156,14 +156,14 @@ private val LightEditorialScheme = lightColorScheme(
 )
 
 private val DarkEditorialScheme = darkColorScheme(
-    primary = DarkGoldPrimary,
+    primary = DarkTextPrimary,
     onPrimary = DarkBackground,
     primaryContainer = DarkGoldSoft,
     onPrimaryContainer = DarkGoldPrimary,
-    secondary = EmeraldDarkTheme,
+    secondary = DarkGoldPrimary,
     onSecondary = DarkBackground,
-    secondaryContainer = EmeraldDarkSoft,
-    onSecondaryContainer = EmeraldDarkTheme,
+    secondaryContainer = DarkGoldSoft,
+    onSecondaryContainer = DarkGoldPrimary,
     tertiary = InfoDarkTheme,
     onTertiary = DarkBackground,
     tertiaryContainer = InfoDarkSoft,
@@ -204,7 +204,7 @@ object IstraqTheme {
 
 @Composable
 fun IstraqTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val semanticColors = if (darkTheme) DarkSemanticColors else LightSemanticColors

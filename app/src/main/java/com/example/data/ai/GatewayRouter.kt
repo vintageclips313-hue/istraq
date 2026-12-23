@@ -1,10 +1,7 @@
 package com.example.data.ai
 
 import com.example.domain.model.AiProvider
-import com.example.domain.model.ArabicLetterRuleMatcher
 import com.example.domain.model.ElapsedTimeFormatter
-import com.example.domain.model.LetterConstraintKind
-import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
@@ -22,7 +19,6 @@ class GatewayRouter(
     private val anthropicClient: AiProviderClient,
     private val sttEngine: SpeechToTextEngine,
     private val letterValidator: ArabicLetterValidator,
-    private val lexiconLookup: ((String, LetterConstraintKind?) -> LexiconQueryHint)? = null,
     private val onDiagnosticLog: ((String) -> Unit)? = null,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : VoiceAssistantGateway {
@@ -59,13 +55,12 @@ class GatewayRouter(
                 emitDiagnostic(config, failRes)
                 return@withContext failRes
             }
-            val enrichedConfig = enrichConfigFromLexiconIfEmpty(transcript, config)
-            val sysInstruction = buildSystemInstruction(contextHint, enrichedConfig, isVision = false)
+            val sysInstruction = buildSystemInstruction(contextHint, config, isVision = false)
             val userPrompt = buildUserPrompt(spokenText = transcript, contextHint = contextHint, isVision = false)
             val result = executeWithValidation(
                 payload = QueryPayload.Text(transcript),
                 prompt = userPrompt,
-                config = enrichedConfig.copy(systemInstruction = sysInstruction),
+                config = config.copy(systemInstruction = sysInstruction),
                 startMs = startMs,
                 onPartialAnswer = onPartialAnswer,
             )
@@ -85,13 +80,12 @@ class GatewayRouter(
     ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val startMs = nowMs()
         val cleanSpoken = spokenText.trim()
-        val enrichedConfig = enrichConfigFromLexiconIfEmpty(cleanSpoken, config)
-        val sysInstruction = buildSystemInstruction(contextHint, enrichedConfig, isVision = false)
+        val sysInstruction = buildSystemInstruction(contextHint, config, isVision = false)
         val userPrompt = buildUserPrompt(spokenText = cleanSpoken, contextHint = contextHint, isVision = false)
         val result = executeWithValidation(
             payload = QueryPayload.Text(cleanSpoken),
             prompt = userPrompt,
-            config = enrichedConfig.copy(systemInstruction = sysInstruction),
+            config = config.copy(systemInstruction = sysInstruction),
             startMs = startMs,
             onPartialAnswer = onPartialAnswer,
         )
@@ -168,13 +162,8 @@ class GatewayRouter(
             else -> QueryPayload.Text(spokenTranscript ?: effectiveContext.ifBlank { "حلّل الطلب" })
         }
 
-        val enrichedConfig = if (!spokenTranscript.isNullOrBlank()) {
-            enrichConfigFromLexiconIfEmpty(spokenTranscript, config)
-        } else {
-            config
-        }
         val isVision = validImages.isNotEmpty()
-        val sysInstruction = buildSystemInstruction(effectiveContext, enrichedConfig, isVision = isVision)
+        val sysInstruction = buildSystemInstruction(effectiveContext, config, isVision = isVision)
         val userPrompt = buildString {
             append(buildUserPrompt(spokenText = spokenTranscript, contextHint = effectiveContext, isVision = isVision))
             if (validImages.size > 1) {
@@ -187,7 +176,7 @@ class GatewayRouter(
         val result = executeWithValidation(
             payload = finalPayload,
             prompt = userPrompt,
-            config = enrichedConfig.copy(systemInstruction = sysInstruction),
+            config = config.copy(systemInstruction = sysInstruction),
             startMs = startMs,
             onPartialAnswer = onPartialAnswer,
         )
@@ -263,10 +252,17 @@ class GatewayRouter(
         customBaseUrl: String,
     ): Result<String> = withContext(Dispatchers.IO) {
         val startMs = nowMs()
+        val trimmedModel = modelName.trim()
+        val effectiveModel = if (provider == AiProvider.GEMINI) trimmedModel else trimmedModel.ifEmpty { provider.defaultModel }
+        if (effectiveModel.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("اختر نموذج ${provider.displayNameAr} أولاً قبل اختبار الاتصال.")
+            )
+        }
         val testConfig = AiRequestConfig(
             provider = provider,
             apiKey = apiKey,
-            modelName = modelName.trim().ifEmpty { provider.defaultModel },
+            modelName = effectiveModel,
             customBaseUrl = customBaseUrl,
             useGoogleSearch = false,
             thinkingMode = ThinkingMode.FAST,
@@ -281,10 +277,12 @@ class GatewayRouter(
                 useCorrectionSchema = false,
             )
             if (res.isError) {
-                Result.failure(IllegalStateException(res.answer))
+                val modelInfo = res.modelUsed.ifBlank { effectiveModel }
+                Result.failure(IllegalStateException("${res.answer} ($modelInfo)"))
             } else {
                 val elapsed = (nowMs() - startMs).coerceAtLeast(1L)
-                Result.success("متصل (${elapsed} ms)")
+                val used = res.modelUsed.ifBlank { effectiveModel }
+                Result.success("متصل عبر $used (${elapsed} ms)")
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -330,16 +328,6 @@ class GatewayRouter(
             appendLine("[قاعدة المجال]: ${config.activeTopicRuleText} (${config.activeTopicLetterRule})".trim())
         }
 
-        if (config.lexiconCandidates.isNotEmpty() || config.lexiconDefinitions.isNotEmpty() || config.lexiconCollocations.isNotEmpty()) {
-            appendLine()
-            appendLine("[معجم محلي]:")
-            if (config.lexiconCandidates.isNotEmpty()) {
-                appendLine("- مرشحات: ${config.lexiconCandidates.take(5).joinToString("، ")}")
-            }
-            config.lexiconDefinitions.take(3).forEach { appendLine("- $it") }
-            config.lexiconCollocations.take(2).forEach { appendLine("- $it") }
-        }
-
         if (contextHint.isNotBlank()) {
             appendLine()
             appendLine("[سياق إضافي]:")
@@ -377,25 +365,6 @@ class GatewayRouter(
         AiProvider.OPENROUTER,
         AiProvider.GROQ,
         AiProvider.CUSTOM -> openAiClient
-    }
-
-    private fun enrichConfigFromLexiconIfEmpty(spokenText: String, config: AiRequestConfig): AiRequestConfig {
-        if (config.lexiconCandidates.isNotEmpty() || config.lexiconDefinitions.isNotEmpty() || config.lexiconCollocations.isNotEmpty()) {
-            return config
-        }
-        val lookup = lexiconLookup ?: return config
-        val constraint = ArabicLetterRuleMatcher.detectConstraint(
-            topic = "",
-            ruleText = config.activeTopicRuleText,
-            explicitRuleKey = config.activeTopicLetterRule,
-        )
-        val hint = runCatching { lookup(spokenText, constraint) }.getOrDefault(LexiconQueryHint())
-        if (hint.isEmpty) return config
-        return config.copy(
-            lexiconCandidates = hint.candidates,
-            lexiconDefinitions = hint.matchedDefinitions,
-            lexiconCollocations = hint.matchedCollocations,
-        )
     }
 
     private fun sanitizeResult(res: VoiceQueryResult, startMs: Long): VoiceQueryResult {
@@ -442,25 +411,21 @@ class GatewayRouter(
             return initial
         }
 
-        val blendedInitial = blendLexiconAlternatives(initial, config)
         val validation = letterValidator.validate(
-            topic = blendedInitial.topic,
-            answer = blendedInitial.answer,
-            checkField = blendedInitial.check,
+            topic = initial.topic,
+            answer = initial.answer,
+            checkField = initial.check,
             topicRuleText = config.activeTopicRuleText,
             explicitRuleKey = config.activeTopicLetterRule,
         )
         if (!validation.applied || validation.isValid) {
-            emitDiagnostic(config, blendedInitial)
-            return blendedInitial
+            emitDiagnostic(config, initial)
+            return initial
         }
 
         val retryPrompt = buildString {
             appendLine(prompt)
-            appendLine("[تصحيح حرفي]: إجابتك السابقة (${blendedInitial.answer}) خالفت الشرط: ${validation.reason}")
-            if (config.lexiconCandidates.isNotEmpty()) {
-                appendLine("مرشحات المعجم: ${config.lexiconCandidates.take(5).joinToString("، ")}")
-            }
+            appendLine("[تصحيح حرفي]: إجابتك السابقة (${initial.answer}) خالفت الشرط: ${validation.reason}")
             append("أرجع JSON نهائياً يحقق الشرط مع فصل الكلمات المتعددة بفاصلة عربية (، ).")
         }
 
@@ -476,44 +441,19 @@ class GatewayRouter(
             startMs = startMs,
         )
         if (retried.isError) {
-            emitDiagnostic(config, blendedInitial)
-            return blendedInitial
+            emitDiagnostic(config, initial)
+            return initial
         }
 
-        val blendedRetry = blendLexiconAlternatives(retried, config)
         val retryValidation = letterValidator.validate(
-            topic = blendedRetry.topic,
-            answer = blendedRetry.answer,
-            checkField = blendedRetry.check,
+            topic = retried.topic,
+            answer = retried.answer,
+            checkField = retried.check,
             topicRuleText = config.activeTopicRuleText,
             explicitRuleKey = config.activeTopicLetterRule,
         )
-        val finalResult = if (retryValidation.isValid || !blendedRetry.isError) blendedRetry else blendedInitial
+        val finalResult = if (retryValidation.isValid || !retried.isError) retried else initial
         emitDiagnostic(config, finalResult)
         return finalResult
-    }
-
-    private fun blendLexiconAlternatives(
-        result: VoiceQueryResult,
-        config: AiRequestConfig,
-    ): VoiceQueryResult {
-        if (result.isError || config.lexiconCandidates.isEmpty()) return result
-        val normalizedAnswer = letterValidator.normalizeArabicForLetterMath(result.answer)
-        val mergedAlts = linkedMapOf<String, String>()
-        result.alternatives.forEach { alt ->
-            val clean = alt.trim()
-            val norm = letterValidator.normalizeArabicForLetterMath(clean)
-            if (clean.isNotEmpty() && norm != normalizedAnswer && !mergedAlts.containsKey(norm)) {
-                mergedAlts[norm] = clean
-            }
-        }
-        config.lexiconCandidates.forEach { candidate ->
-            val clean = candidate.trim()
-            val norm = letterValidator.normalizeArabicForLetterMath(clean)
-            if (clean.isNotEmpty() && norm != normalizedAnswer && !mergedAlts.containsKey(norm)) {
-                mergedAlts[norm] = clean
-            }
-        }
-        return result.copy(alternatives = mergedAlts.values.take(4))
     }
 }

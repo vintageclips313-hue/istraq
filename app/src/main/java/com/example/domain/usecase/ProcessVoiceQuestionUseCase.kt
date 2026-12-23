@@ -4,13 +4,10 @@ import com.example.domain.model.ArabicLetterRuleMatcher
 import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
-import com.example.domain.model.LexiconQueryHint
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.RiddleRulesProvider
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
-import com.example.domain.repository.ArabicLexiconRepository
-import com.example.domain.repository.OcrTextExtractor
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 
@@ -19,8 +16,6 @@ class ProcessVoiceQuestionUseCase(
     private val voiceAssistantGateway: VoiceAssistantGateway,
     private val sessionContextUseCase: ManageSessionContextUseCase,
     private val formatArabicAnswerUseCase: FormatArabicAnswerUseCase,
-    private val arabicLexiconRepository: ArabicLexiconRepository? = null,
-    private val ocrTextExtractor: OcrTextExtractor? = null,
     private val riddleRulesProvider: RiddleRulesProvider? = null,
 ) {
     suspend operator fun invoke(
@@ -84,43 +79,8 @@ class ProcessVoiceQuestionUseCase(
         }
 
         val cleanNote = discussionNote.trim()
-        val initialSnapshot = preferencesRepository.currentSnapshot()
-        var extractedOcrText = ""
-        if (initialSnapshot.useLocalOcrForImages && ocrTextExtractor != null && ocrTextExtractor.isReady()) {
-            extractedOcrText = ocrTextExtractor.extractArabicText(imageBytes).getOrNull()?.trim().orEmpty()
-            // Fast OCR-only shortcut only when the user did not attach extra image discussion context
-            if (cleanNote.isEmpty() && extractedOcrText.length >= 4) {
-                val (contextHint, config) = buildContextAndConfig(spokenHintText = extractedOcrText)
-                val ocrResult = voiceAssistantGateway.askFromText(
-                    spokenText = extractedOcrText,
-                    contextHint = contextHint,
-                    config = config,
-                    onPartialAnswer = onPartialAnswer,
-                )
-                val ensuredHeard = ocrResult.heard.ifBlank { extractedOcrText }
-                if (!ocrResult.isError) {
-                    return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
-                }
-                if (
-                    ocrResult.answer.contains("إنترنت") ||
-                    ocrResult.answer.contains("مفتاح") ||
-                    ocrResult.answer.contains("مشغولة") ||
-                    ocrResult.answer.contains("حد الطلبات") ||
-                    ocrResult.answer.contains("ضغط مؤقت") ||
-                    ocrResult.answer.contains("البوابة") ||
-                    ocrResult.answer.contains("انتهت مهلة") ||
-                    ocrResult.answer.contains("خادم المزوّد")
-                ) {
-                    return finalizeQueryResult(ocrResult.copy(heard = ensuredHeard))
-                }
-            }
-        }
-
-        val hintForRules = listOf(extractedOcrText, cleanNote)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
         val (contextHint, config) = buildContextAndConfig(
-            spokenHintText = hintForRules,
+            spokenHintText = cleanNote,
             discussionNote = cleanNote,
         )
         val rawResult = voiceAssistantGateway.askFromImage(
@@ -129,8 +89,7 @@ class ProcessVoiceQuestionUseCase(
             config = config,
             onPartialAnswer = onPartialAnswer,
         )
-        val preservedHeard = rawResult.heard.ifBlank { extractedOcrText }
-        return finalizeQueryResult(rawResult.copy(heard = preservedHeard))
+        return finalizeQueryResult(rawResult)
     }
 
     suspend fun discussAnswer(
@@ -386,19 +345,6 @@ class ProcessVoiceQuestionUseCase(
                 .joinToString(" ")
         }.orEmpty()
         val activeLetterRule = pinnedTopicSpec?.letterRule.orEmpty()
-        val constraintKind = ArabicLetterRuleMatcher.detectConstraint(
-            topic = pinnedTopicSpec?.name ?: snapshot.manualTopic,
-            ruleText = activeRuleText,
-            explicitRuleKey = activeLetterRule,
-        )
-        val lexiconHint = if (arabicLexiconRepository != null && spokenHintText.isNotBlank()) {
-            arabicLexiconRepository.queryForHint(
-                spokenOrTopicText = spokenHintText,
-                constraintKind = constraintKind,
-            )
-        } else {
-            LexiconQueryHint()
-        }
 
         val whisperCreds = snapshot.whisperCredentials()
         val config = AiRequestConfig(
@@ -407,7 +353,6 @@ class ProcessVoiceQuestionUseCase(
             modelName = snapshot.activeModelName,
             customBaseUrl = snapshot.activeBaseUrl,
             useGoogleSearch = snapshot.useGoogleSearch,
-            useLocalOcr = snapshot.useLocalOcrForImages,
             thinkingMode = snapshot.thinkingMode,
             voiceInputMode = snapshot.voiceInputMode,
             whisperProvider = whisperCreds?.first,
@@ -421,9 +366,6 @@ class ProcessVoiceQuestionUseCase(
                 if (snapshot.riddlesModeEnabled) "riddles_reference.json" else "disabled"
             },
             riddleHint = riddleMatch.hint,
-            lexiconCandidates = lexiconHint.candidates,
-            lexiconDefinitions = lexiconHint.matchedDefinitions,
-            lexiconCollocations = lexiconHint.matchedCollocations,
         )
         return contextHint to config
     }

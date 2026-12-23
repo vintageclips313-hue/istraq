@@ -38,11 +38,9 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.OpenInBrowser
@@ -122,12 +120,14 @@ import com.example.ui.components.IstraqStatusPill
 import com.example.ui.components.IstraqToggleRow
 import com.example.ui.components.IstraqTone
 import com.example.ui.components.IstraqTrustNote
+import com.example.ui.components.SettingsChoiceChip
 import com.example.ui.theme.IstraqRadius
 import com.example.ui.theme.IstraqSpacing
 import com.example.ui.theme.IstraqTheme
 import com.example.ui.theme.OverlayColors
 import kotlinx.coroutines.launch
-import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -151,9 +151,6 @@ fun SettingsScreen(
     onOpenAppInfoSettings: () -> Unit,
     onImportGuideClick: () -> Unit,
     onClearGuideClick: () -> Unit,
-    onImportLexiconClick: () -> Unit,
-    onDeleteLexiconClick: () -> Unit,
-    onImportTessDataClick: () -> Unit,
     onOpenKnowledgeMemory: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onCopyCrashLog: (String) -> Unit,
@@ -163,6 +160,7 @@ fun SettingsScreen(
     onFetchModels: (AiProvider, String, String) -> Unit,
     onTestConnection: (AiProvider, String, String, String) -> Unit,
     onProviderChanged: () -> Unit,
+    modelsFetchError: String? = null,
     accountBackendLabel: String = "غير متصل بخادم حسابات",
     accountSessionState: SessionState = SessionState.SignedOut,
     isGoogleSignInAvailable: Boolean = false,
@@ -193,19 +191,17 @@ fun SettingsScreen(
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
         useGoogleSearch: Boolean,
-        useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
     ) -> Unit,
     initialTabIndex: Int = 0,
-    isDarkTheme: Boolean = true,
+    isDarkTheme: Boolean = false,
     onToggleTheme: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     val c = IstraqTheme.colors
     val scope = rememberCoroutineScope()
-    val countFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     var activeTabIndex by rememberSaveable(initialTabIndex) {
         mutableIntStateOf(initialTabIndex.coerceIn(0, SettingsTab.entries.lastIndex))
@@ -216,10 +212,10 @@ fun SettingsScreen(
         mutableStateOf(uiState.providerApiKeys[uiState.selectedProvider].orEmpty())
     }
     var modelInput by remember(uiState.selectedProvider, uiState.providerModels) {
+        val saved = uiState.providerModels[uiState.selectedProvider].orEmpty()
         mutableStateOf(
-            uiState.providerModels[uiState.selectedProvider]
-                ?.ifBlank { uiState.selectedProvider.defaultModel }
-                ?: uiState.selectedProvider.defaultModel
+            if (uiState.selectedProvider == AiProvider.GEMINI) saved.trim()
+            else saved.ifBlank { uiState.selectedProvider.defaultModel }
         )
     }
     var customBaseUrlInput by remember(uiState.customBaseUrl) { mutableStateOf(uiState.customBaseUrl) }
@@ -231,16 +227,24 @@ fun SettingsScreen(
     var removeHamzaInput by remember(uiState.removeHamza) { mutableStateOf(uiState.removeHamza) }
     var riddlesModeInput by remember(uiState.riddlesModeEnabled) { mutableStateOf(uiState.riddlesModeEnabled) }
     var useGoogleSearchInput by remember(uiState.useGoogleSearch) { mutableStateOf(uiState.useGoogleSearch) }
-    var useLocalOcrInput by remember(uiState.useLocalOcrForImages) { mutableStateOf(uiState.useLocalOcrForImages) }
     var thinkingModeInput by remember(uiState.thinkingMode) { mutableStateOf(uiState.thinkingMode) }
     var autoStopInput by remember(uiState.autoStopOnSilence) { mutableStateOf(uiState.autoStopOnSilence) }
     var manualTopicInput by remember(uiState.manualTopic) { mutableStateOf(uiState.manualTopic) }
     var showKey by remember { mutableStateOf(false) }
 
-    val availableModelChoices = remember(selectedProvider, fetchedModels) {
-        val base = if (fetchedModels.isNotEmpty()) fetchedModels else selectedProvider.suggestedModels
-        (base + selectedProvider.suggestedModels).distinct()
+    val availableModelChoices = remember(selectedProvider, fetchedModels, uiState.providerFetchedModels) {
+        val live = if (fetchedModels.isNotEmpty()) {
+            fetchedModels
+        } else {
+            uiState.providerFetchedModels[selectedProvider].orEmpty()
+        }
+        if (selectedProvider == AiProvider.GEMINI) {
+            live.distinct()
+        } else {
+            (live + selectedProvider.suggestedModels).distinct()
+        }
     }
+    val modelsFetchedAtMs = uiState.providerModelsFetchedAtMs[selectedProvider] ?: 0L
     val importedTopicsCount = remember(uiState.learnedTopics) {
         uiState.learnedTopics.count { it.fromFile }
     }
@@ -352,7 +356,11 @@ fun SettingsScreen(
                             text = "حفظ الإعدادات",
                             height = 52.dp,
                             onClick = {
-                                val cleanModel = modelInput.trim().ifEmpty { selectedProvider.defaultModel }
+                                val cleanModel = if (selectedProvider == AiProvider.GEMINI) {
+                                    modelInput.trim()
+                                } else {
+                                    modelInput.trim().ifEmpty { selectedProvider.defaultModel }
+                                }
                                 onSave(
                                     selectedTier,
                                     selectedProvider,
@@ -367,7 +375,6 @@ fun SettingsScreen(
                                     removeHamzaInput,
                                     riddlesModeInput,
                                     useGoogleSearchInput,
-                                    useLocalOcrInput,
                                     thinkingModeInput,
                                     autoStopInput,
                                     manualTopicInput,
@@ -410,6 +417,8 @@ fun SettingsScreen(
                                 modelInput = modelInput,
                                 showKey = showKey,
                                 availableModelChoices = availableModelChoices,
+                                modelsFetchedAtMs = modelsFetchedAtMs,
+                                modelsFetchError = modelsFetchError,
                                 isFetchingModels = isFetchingModels,
                                 connectionTestState = connectionTestState,
                                 thinkingModeInput = thinkingModeInput,
@@ -418,9 +427,9 @@ fun SettingsScreen(
                                 onSelectProvider = { provider ->
                                     selectedProvider = provider
                                     apiKeyInput = uiState.providerApiKeys[provider].orEmpty()
-                                    modelInput = uiState.providerModels[provider]
-                                        ?.ifBlank { provider.defaultModel }
-                                        ?: provider.defaultModel
+                                    val saved = uiState.providerModels[provider].orEmpty()
+                                    modelInput = if (provider == AiProvider.GEMINI) saved.trim()
+                                    else saved.ifBlank { provider.defaultModel }
                                     onProviderChanged()
                                 },
                                 onCustomBaseUrlChange = { customBaseUrlInput = it },
@@ -439,10 +448,15 @@ fun SettingsScreen(
                                 onModelChange = { modelInput = it },
                                 onFetchModels = { onFetchModels(selectedProvider, apiKeyInput, customBaseUrlInput) },
                                 onTestConnection = {
+                                    val targetModel = if (selectedProvider == AiProvider.GEMINI) {
+                                        modelInput.trim()
+                                    } else {
+                                        modelInput.trim().ifBlank { selectedProvider.defaultModel }
+                                    }
                                     onTestConnection(
                                         selectedProvider,
                                         apiKeyInput,
-                                        modelInput.ifBlank { selectedProvider.defaultModel },
+                                        targetModel,
                                         customBaseUrlInput,
                                     )
                                 },
@@ -455,21 +469,15 @@ fun SettingsScreen(
                                 importedTopicsCount = importedTopicsCount,
                                 removeHamzaInput = removeHamzaInput,
                                 riddlesModeInput = riddlesModeInput,
-                                useLocalOcrInput = useLocalOcrInput,
                                 manualTopicInput = manualTopicInput,
-                                countFmt = countFmt,
                                 onRemoveHamzaChange = { removeHamzaInput = it },
                                 onRiddlesModeChange = { riddlesModeInput = it },
-                                onUseLocalOcrChange = { useLocalOcrInput = it },
                                 onManualTopicChange = { manualTopicInput = it },
                                 onImportGuideClick = onImportGuideClick,
                                 onClearGuideClick = {
                                     manualTopicInput = PreferencesSnapshot.MODE_AUTO
                                     onClearGuideClick()
                                 },
-                                onImportLexiconClick = onImportLexiconClick,
-                                onDeleteLexiconClick = onDeleteLexiconClick,
-                                onImportTessDataClick = onImportTessDataClick,
                             )
 
                             SettingsTab.VOICE_CAPSULE -> VoiceCapsuleSettingsTab(
@@ -537,6 +545,8 @@ private fun AiProviderSettingsTab(
     modelInput: String,
     showKey: Boolean,
     availableModelChoices: List<String>,
+    modelsFetchedAtMs: Long,
+    modelsFetchError: String?,
     isFetchingModels: Boolean,
     connectionTestState: ConnectionTestUiState,
     thinkingModeInput: ThinkingMode,
@@ -740,6 +750,11 @@ private fun AiProviderSettingsTab(
                     value = modelInput,
                     onValueChange = onModelChange,
                     label = { Text("النموذج") },
+                    placeholder = {
+                        if (selectedProvider == AiProvider.GEMINI) {
+                            Text("اجلب النماذج واختر نموذجاً")
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(IstraqRadius.control),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -783,14 +798,44 @@ private fun AiProviderSettingsTab(
                 }
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(availableModelChoices) { candidateModel ->
-                    SettingsChoiceChip(
-                        label = candidateModel,
-                        selected = modelInput.trim() == candidateModel,
-                        onClick = { onModelChange(candidateModel) },
-                    )
+            if (modelsFetchedAtMs > 0L) {
+                val timeText = remember(modelsFetchedAtMs) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(modelsFetchedAtMs))
                 }
+                Text(
+                    text = "آخر جلب مباشر: $timeText (${availableModelChoices.size} نموذج)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textMuted,
+                    modifier = Modifier.testTag("models_fetched_timestamp"),
+                )
+            }
+
+            if (!modelsFetchError.isNullOrBlank()) {
+                IstraqFeedbackBanner(
+                    title = "تعذّر جلب النماذج",
+                    message = modelsFetchError,
+                    tone = IstraqTone.ERROR,
+                    modifier = Modifier.testTag("models_fetch_error_banner"),
+                )
+            }
+
+            if (availableModelChoices.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(availableModelChoices) { candidateModel ->
+                        SettingsChoiceChip(
+                            label = candidateModel,
+                            selected = modelInput.trim() == candidateModel,
+                            onClick = { onModelChange(candidateModel) },
+                        )
+                    }
+                }
+            } else if (selectedProvider == AiProvider.GEMINI && !isFetchingModels) {
+                Text(
+                    text = "اضغط زر تحديث النماذج لجلب النماذج المتاحة من Google Gemini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                    modifier = Modifier.testTag("gemini_models_empty_hint"),
+                )
             }
 
             IstraqSecondaryButton(
@@ -896,18 +941,12 @@ private fun LanguageFilesSettingsTab(
     importedTopicsCount: Int,
     removeHamzaInput: Boolean,
     riddlesModeInput: Boolean,
-    useLocalOcrInput: Boolean,
     manualTopicInput: String,
-    countFmt: NumberFormat,
     onRemoveHamzaChange: (Boolean) -> Unit,
     onRiddlesModeChange: (Boolean) -> Unit,
-    onUseLocalOcrChange: (Boolean) -> Unit,
     onManualTopicChange: (String) -> Unit,
     onImportGuideClick: () -> Unit,
     onClearGuideClick: () -> Unit,
-    onImportLexiconClick: () -> Unit,
-    onDeleteLexiconClick: () -> Unit,
-    onImportTessDataClick: () -> Unit,
 ) {
     val c = IstraqTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1010,86 +1049,6 @@ private fun LanguageFilesSettingsTab(
             }
         }
 
-        // Arabic Lexicon
-        IstraqSectionHeader(
-            title = "المعجم العربي المحلي (.db)",
-            icon = Icons.AutoMirrored.Outlined.MenuBook,
-        )
-
-        IstraqCard(
-            borderColor = if (uiState.lexiconStatus.isLoaded) c.successBorder else c.hairline,
-            modifier = Modifier.testTag("lexicon_status_card"),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = if (uiState.lexiconStatus.isLoaded) {
-                        "${uiState.lexiconStatus.fileName} (${countFmt.format(uiState.lexiconStatus.wordCount)})"
-                    } else {
-                        "المعجم المدمج (${uiState.lexiconStatus.bundledEntryCount} مدخل)"
-                    },
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                    color = if (uiState.lexiconStatus.isLoaded) c.success else c.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                IstraqStatusPill(
-                    label = if (uiState.lexiconStatus.isLoaded) "خارجي" else "مدمج",
-                    tone = if (uiState.lexiconStatus.isLoaded) IstraqTone.SUCCESS else IstraqTone.GOLD,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IstraqSecondaryButton(
-                    text = "استيراد .db",
-                    icon = Icons.Outlined.UploadFile,
-                    onClick = onImportLexiconClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("import_lexicon_button"),
-                )
-                if (uiState.lexiconStatus.isLoaded) {
-                    IstraqSecondaryButton(
-                        text = "حذف",
-                        icon = Icons.Outlined.DeleteOutline,
-                        tone = IstraqTone.ERROR,
-                        onClick = onDeleteLexiconClick,
-                        modifier = Modifier.testTag("delete_lexicon_button"),
-                    )
-                }
-            }
-        }
-
-        // Local OCR
-        IstraqSectionHeader(
-            title = "قراءة النصوص والصور (OCR)",
-            icon = Icons.Outlined.DocumentScanner,
-        )
-
-        IstraqToggleRow(
-            title = "استخراج نص الصورة محلياً أولاً",
-            subtitle = if (uiState.tessOcrReady) "ara.traineddata جاهز — يُرسل النص فقط" else "يتطلب ara.traineddata، وإلا تُرسل الصورة مباشرة",
-            checked = useLocalOcrInput,
-            testTag = "settings_local_ocr_switch",
-            icon = Icons.Outlined.DocumentScanner,
-            onCheckedChange = onUseLocalOcrChange,
-        )
-
-        IstraqSecondaryButton(
-            text = if (uiState.tessOcrReady) "تحديث ملف ara.traineddata" else "استيراد ملف ara.traineddata",
-            icon = Icons.Outlined.DocumentScanner,
-            tone = IstraqTone.NEUTRAL,
-            onClick = onImportTessDataClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("import_tessdata_button"),
-        )
     }
 }
 
@@ -1133,19 +1092,19 @@ private fun VoiceCapsuleSettingsTab(
                         )
                         Column {
                             Text(
-                                text = if (isDarkTheme) "الوضع الليلي (Obsidian)" else "الوضع النهاري (Ivory)",
+                                text = if (isDarkTheme) "الوضع الليلي الفحمي" else "الوضع العاجي الدافئ",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                 color = c.textPrimary,
                             )
                             Text(
-                                text = "تبديل فوري بين المظهر الداكن والفاتح",
+                                text = "محفوظ محلياً على جهازك فقط",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.textSecondary,
                             )
                         }
                     }
                     IstraqSecondaryButton(
-                        text = if (isDarkTheme) "نهاري" else "ليلي",
+                        text = if (isDarkTheme) "عاجي" else "فحمي",
                         onClick = onToggleTheme,
                         modifier = Modifier.testTag("settings_theme_toggle_card_button"),
                     )

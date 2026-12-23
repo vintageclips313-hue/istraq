@@ -265,7 +265,6 @@ class PreferencesRepositoryImpl(
             .putBoolean(KEY_REMOVE_HAMZA, settings.removeHamza)
             .putBoolean(KEY_RIDDLES_MODE_ENABLED, settings.riddlesModeEnabled)
             .putBoolean(KEY_USE_GOOGLE_SEARCH, settings.useGoogleSearch)
-            .putBoolean(KEY_USE_LOCAL_OCR, settings.useLocalOcrForImages)
             .putString(KEY_THINKING_MODE, UserSyncSettings.normalizeThinkingMode(settings.thinkingMode))
             .putString(KEY_VOICE_INPUT_MODE, UserSyncSettings.normalizeVoiceInputMode(settings.voiceInputMode))
             .putString(KEY_SCREEN_CAPTURE_MODE, UserSyncSettings.normalizeScreenCaptureMode(settings.screenCaptureMode))
@@ -331,11 +330,6 @@ class PreferencesRepositoryImpl(
         notifySyncSettingChanged()
     }
 
-    override fun setUseLocalOcrForImages(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_USE_LOCAL_OCR, enabled).apply()
-        notifySyncSettingChanged()
-    }
-
     override fun setShowScreenshotInPill(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_SCREENSHOT_IN_PILL, enabled).apply()
         _state.value = buildSnapshotFromCache()
@@ -366,7 +360,8 @@ class PreferencesRepositoryImpl(
     ) {
         keyCipherStore.saveApiKey(provider, apiKey)
         val rawModel = modelName.trim()
-        val cleanModel = InputValidation.sanitizeModelName(rawModel).ifEmpty { provider.defaultModel }
+        val sanitizedModel = InputValidation.sanitizeModelName(rawModel)
+        val cleanModel = if (provider == AiProvider.GEMINI) sanitizedModel else sanitizedModel.ifEmpty { provider.defaultModel }
         val editor = prefs.edit()
             .putString(KEY_SELECTED_PROVIDER, provider.prefValue)
             .putString(keyForProviderModel(provider), cleanModel)
@@ -386,6 +381,20 @@ class PreferencesRepositoryImpl(
             editor.putString(KEY_CUSTOM_BASE_URL, safeUrl)
         }
         editor.apply()
+        _state.value = buildSnapshotFromCache()
+    }
+
+    override fun saveFetchedModels(
+        provider: AiProvider,
+        models: List<String>,
+        fetchedAtMs: Long,
+    ) {
+        val clean = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val json = JSONArray().apply { clean.forEach { put(it) } }.toString()
+        prefs.edit()
+            .putString(keyForProviderFetchedModels(provider), json)
+            .putLong(keyForProviderFetchedModelsAt(provider), fetchedAtMs.coerceAtLeast(0L))
+            .apply()
         _state.value = buildSnapshotFromCache()
     }
 
@@ -724,18 +733,26 @@ class PreferencesRepositoryImpl(
         val selectedProvider = AiProvider.fromPref(prefs.getString(KEY_SELECTED_PROVIDER, null))
         val apiKeys = keyCipherStore.getAllKeys()
         val models = AiProvider.entries.associateWith { provider ->
-            prefs.getString(keyForProviderModel(provider), "")?.trim().orEmpty()
-                .ifEmpty { provider.defaultModel }
+            val stored = prefs.getString(keyForProviderModel(provider), "")?.trim().orEmpty()
+            if (provider == AiProvider.GEMINI) stored else stored.ifEmpty { provider.defaultModel }
+        }
+        val fetchedModelsMap = AiProvider.entries.associateWith { provider ->
+            readFetchedModels(provider)
+        }
+        val fetchedAtMap = AiProvider.entries.associateWith { provider ->
+            prefs.getLong(keyForProviderFetchedModelsAt(provider), 0L).coerceAtLeast(0L)
         }
         return PreferencesSnapshot(
             isOnboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false),
-            isDarkTheme = prefs.getBoolean(KEY_DARK_THEME, true),
+            isDarkTheme = prefs.getBoolean(KEY_DARK_THEME, false),
             removeHamza = prefs.getBoolean(KEY_REMOVE_HAMZA, false),
             riddlesModeEnabled = prefs.getBoolean(KEY_RIDDLES_MODE_ENABLED, false),
             providerTier = ProviderTier.fromPref(prefs.getString(KEY_PROVIDER_TIER, null)),
             selectedProvider = selectedProvider,
             providerApiKeys = apiKeys,
             providerModels = models,
+            providerFetchedModels = fetchedModelsMap,
+            providerModelsFetchedAtMs = fetchedAtMap,
             customBaseUrl = prefs.getString(KEY_CUSTOM_BASE_URL, "")?.trim().orEmpty(),
             voiceInputMode = VoiceInputMode.fromPref(prefs.getString(KEY_VOICE_INPUT_MODE, null)),
             screenCaptureMode = ScreenCaptureMode.fromPref(prefs.getString(KEY_SCREEN_CAPTURE_MODE, null)),
@@ -745,7 +762,6 @@ class PreferencesRepositoryImpl(
             manualTopic = prefs.getString(KEY_MANUAL_TOPIC, PreferencesSnapshot.MODE_AUTO)
                 ?.trim().orEmpty().ifEmpty { PreferencesSnapshot.MODE_AUTO },
             useGoogleSearch = prefs.getBoolean(KEY_USE_GOOGLE_SEARCH, true),
-            useLocalOcrForImages = prefs.getBoolean(KEY_USE_LOCAL_OCR, false),
             thinkingMode = ThinkingMode.fromPref(prefs.getString(KEY_THINKING_MODE, null)),
             autoStopOnSilence = prefs.getBoolean(KEY_AUTO_STOP_SILENCE, true),
             history = cachedHistory,
@@ -754,6 +770,20 @@ class PreferencesRepositoryImpl(
             importedFileName = cachedFileName,
             importedGuideInstruction = cachedGuideInstruction,
         )
+    }
+
+    private fun readFetchedModels(provider: AiProvider): List<String> {
+        val raw = prefs.getString(keyForProviderFetchedModels(provider), null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i, "").trim()
+                    if (id.isNotEmpty() && id !in this) add(id)
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun readLegacyExamples(): List<LearnedExample> {
@@ -825,6 +855,8 @@ class PreferencesRepositoryImpl(
 
     private fun keyForProviderApiKey(provider: AiProvider): String = "api_key_${provider.prefValue}"
     private fun keyForProviderModel(provider: AiProvider): String = "model_name_${provider.prefValue}"
+    private fun keyForProviderFetchedModels(provider: AiProvider): String = "fetched_models_${provider.prefValue}"
+    private fun keyForProviderFetchedModelsAt(provider: AiProvider): String = "fetched_models_at_${provider.prefValue}"
 
     companion object {
         private const val TAG = "PreferencesRepoImpl"
@@ -841,7 +873,6 @@ class PreferencesRepositoryImpl(
         private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
         private const val KEY_VOICE_INPUT_MODE = "voice_input_mode"
         private const val KEY_SCREEN_CAPTURE_MODE = "screen_capture_mode"
-        private const val KEY_USE_LOCAL_OCR = "use_local_ocr_images"
         private const val KEY_SHOW_SCREENSHOT_IN_PILL = "show_screenshot_in_pill"
         private const val KEY_PILL_SCALE = "pill_scale"
         private const val KEY_PILL_ALPHA = "pill_alpha"

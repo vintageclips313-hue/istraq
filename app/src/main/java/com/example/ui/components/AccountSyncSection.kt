@@ -205,7 +205,7 @@ fun AccountSyncAndDiagnosticsSection(
             ) {
                 PrivacyScopeColumn(
                     title = "محلي على جهازك فقط",
-                    items = listOf("مفاتيح API المشفّرة", "المعجم المحلي (.db)", "OCR ونماذج الصوت"),
+                    items = listOf("مفاتيح API المشفّرة", "نماذج الصوت المحلية (Vosk)", "سجل الأعطال المحلي"),
                     icon = Icons.Outlined.Lock,
                     tone = IstraqTone.SUCCESS,
                     modifier = Modifier.weight(1f),
@@ -510,7 +510,7 @@ fun AccountSyncAndDiagnosticsSection(
             },
             text = {
                 Text(
-                    text = "سيتم حذف المفاتيح المشفّرة، السجل، الذاكرة، المعجم، وملفات التشخيص نهائياً من هذا الجهاز.",
+                    text = "سيتم حذف المفاتيح المشفّرة، السجل، الذاكرة، وملفات التشخيص نهائياً من هذا الجهاز.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },

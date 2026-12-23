@@ -1,8 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/istraq_launcher_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left segment of Split Capsule (warm ivory #F4EFE6) -->
+    <path
+        android:fillColor="#F4EFE6"
+        android:pathData="M39,39 L55.5,39 L46.5,69 L39,69 A15,15 0 0,1 39,39 Z" />
+    <!-- Right segment of Split Capsule (warm ivory #F4EFE6) -->
+    <path
+        android:fillColor="#F4EFE6"
+        android:pathData="M61.5,39 L69,39 A15,15 0 0,1 69,69 L52.5,69 Z" />
+    <!-- Inner contained muted matte gold sliver (#C7AB70) -->
+    <path
+        android:fillColor="#C7AB70"
+        android:pathData="M56.05,43.5 L58.25,43.5 L51.95,64.5 L49.75,64.5 Z" />
+</vector>

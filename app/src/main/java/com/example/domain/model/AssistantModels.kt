@@ -46,12 +46,8 @@ enum class AiProvider(
         prefValue = "GEMINI",
         displayNameAr = "Gemini",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
-        defaultModel = "gemini-4-hydrogen",
-        suggestedModels = listOf(
-            "gemini-4-hydrogen",
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-        ),
+        defaultModel = "",
+        suggestedModels = emptyList(),
         supportsDirectAudio = true,
         supportsVision = true,
         supportsWebSearch = true,
@@ -84,7 +80,6 @@ enum class AiProvider(
         suggestedModels = listOf(
             "openai/gpt-4o-mini",
             "anthropic/claude-sonnet-4",
-            "google/gemini-3.5-flash-lite",
             "meta-llama/llama-4-scout",
         ),
         supportsDirectAudio = false,
@@ -169,24 +164,6 @@ enum class VoiceInputMode(
             return entries.firstOrNull { it.prefValue.equals(clean, ignoreCase = true) } ?: STT_FIRST
         }
     }
-}
-
-data class LexiconStatus(
-    val isLoaded: Boolean = false,
-    val wordCount: Int = 0,
-    val fileName: String = "",
-    val isSeedLoaded: Boolean = true,
-    val bundledEntryCount: Int = ArabicRareLexiconIndex.entryCount,
-)
-
-data class LexiconQueryHint(
-    val candidates: List<String> = emptyList(),
-    val matchedDefinitions: List<String> = emptyList(),
-    val matchedCollocations: List<String> = emptyList(),
-    val lookupElapsedMs: Long = 0L,
-) {
-    val isEmpty: Boolean
-        get() = candidates.isEmpty() && matchedDefinitions.isEmpty() && matchedCollocations.isEmpty()
 }
 
 enum class ScreenCaptureMode(
@@ -287,13 +264,15 @@ data class TopicStyle(
 
 data class PreferencesSnapshot(
     val isOnboardingCompleted: Boolean = false,
-    val isDarkTheme: Boolean = true,
+    val isDarkTheme: Boolean = false,
     val removeHamza: Boolean = false,
     val riddlesModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
+    val providerFetchedModels: Map<AiProvider, List<String>> = emptyMap(),
+    val providerModelsFetchedAtMs: Map<AiProvider, Long> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
@@ -302,7 +281,6 @@ data class PreferencesSnapshot(
     val pillAlpha: Float = 0.94f,
     val manualTopic: String = MODE_AUTO,
     val useGoogleSearch: Boolean = true,
-    val useLocalOcrForImages: Boolean = false,
     val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val autoStopOnSilence: Boolean = true,
     val history: List<HistoryItem> = emptyList(),
@@ -315,7 +293,10 @@ data class PreferencesSnapshot(
         get() = providerApiKeys[selectedProvider]?.trim().orEmpty()
 
     val activeModelName: String
-        get() = providerModels[selectedProvider]?.trim().orEmpty().ifEmpty { selectedProvider.defaultModel }
+        get() {
+            val saved = providerModels[selectedProvider]?.trim().orEmpty()
+            return if (selectedProvider == AiProvider.GEMINI) saved else saved.ifEmpty { selectedProvider.defaultModel }
+        }
 
     val activeBaseUrl: String
         get() = if (selectedProvider == AiProvider.CUSTOM) customBaseUrl.trim() else selectedProvider.defaultBaseUrl
@@ -335,8 +316,6 @@ data class PreferencesSnapshot(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-4-hydrogen"
-        const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val MODE_AUTO = "تلقائي"
         const val MAX_HISTORY = 10
         const val MAX_LEARNED_EXAMPLES = 200

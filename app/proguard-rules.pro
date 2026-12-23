@@ -1,5 +1,5 @@
 # Istraq Release ProGuard / R8 Rules
-# Note: preserve native JNI bindings (Vosk/JNA, Tesseract4Android), Room, Firebase, and OkHttp.
+# Note: preserve native JNI bindings (Vosk/JNA), Room, Firebase, and OkHttp.
 
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
@@ -23,10 +23,6 @@
 -keepclassmembers class * extends com.sun.jna.Structure { *; }
 -dontwarn com.sun.jna.**
 -dontwarn java.awt.**
-
-# Tesseract4Android native bindings
--keep class com.googlecode.tesseract.** { *; }
--keep class com.googlecode.leptonica.** { *; }
 
 # Firebase & Play Services
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.LightMode
@@ -82,16 +81,16 @@ import com.example.domain.model.VoiceInputMode
 import com.example.domain.sync.SyncPreferences
 import com.example.domain.sync.SyncUiState
 import com.example.domain.usecase.ManageSessionContextUseCase
-import com.example.ui.components.InlineImageAnalysisCard
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import com.example.ui.components.IstraqBrandMark
 import com.example.ui.components.IstraqPrimaryButton
 import com.example.ui.components.IstraqQuickActionTile
 import com.example.ui.components.IstraqSecondaryButton
 import com.example.ui.components.IstraqStatusPill
 import com.example.ui.components.IstraqTone
 import com.example.ui.components.LargeHistorySection
-import com.example.ui.components.PendingImageNoteCard
 import com.example.ui.components.PermissionPromptRow
-import com.example.ui.components.StreamingImagePreviewCard
 import com.example.ui.theme.IstraqRadius
 import com.example.ui.theme.IstraqSpacing
 import com.example.ui.theme.IstraqTheme
@@ -108,23 +107,11 @@ fun IstraqDashboardScreen(
     snackbarHostState: SnackbarHostState,
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
-    onAnalyzeImageClick: () -> Unit,
-    onSubmitPendingImage: (String) -> Unit,
-    onCancelPendingImage: () -> Unit,
-    onTogglePendingVoice: ((String) -> Unit) -> Unit = {},
-    onDiscussImageResult: (String) -> Unit,
-    onToggleDiscussionVoice: () -> Unit = {},
-    onAttachExtraDiscussionImage: () -> Unit = {},
-    onRemoveExtraDiscussionImage: (Int) -> Unit = {},
-    onDismissImageAnalysisResult: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoSettings: () -> Unit,
     onImportFileClick: () -> Unit,
-    onImportLexiconClick: () -> Unit,
-    onDeleteLexiconClick: () -> Unit,
-    onImportTessDataClick: () -> Unit,
     onExportMemoryClick: () -> Unit,
     onImportMemoryClick: () -> Unit,
     onSelectMode: (String) -> Unit,
@@ -135,6 +122,7 @@ fun IstraqDashboardScreen(
     onClearHistory: () -> Unit,
     onCopyText: (String) -> Unit,
     onClearCrashLog: () -> Unit,
+    modelsFetchError: String? = null,
     accountBackendLabel: String = "غير متصل بخادم حسابات",
     accountSessionState: SessionState = SessionState.SignedOut,
     isGoogleSignInAvailable: Boolean = false,
@@ -174,12 +162,11 @@ fun IstraqDashboardScreen(
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
         useGoogleSearch: Boolean,
-        useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
     ) -> Unit,
-    isDarkTheme: Boolean = true,
+    isDarkTheme: Boolean = false,
     onToggleTheme: (() -> Unit)? = null,
 ) {
     val c = IstraqTheme.colors
@@ -224,12 +211,6 @@ fun IstraqDashboardScreen(
                 onClearLearnedTopics()
                 scope.launch { snackbarHostState.showSnackbar("تم مسح الدليل والعودة للوضع العام") }
             },
-            onImportLexiconClick = onImportLexiconClick,
-            onDeleteLexiconClick = {
-                onDeleteLexiconClick()
-                scope.launch { snackbarHostState.showSnackbar("تم حذف المعجم المحلي") }
-            },
-            onImportTessDataClick = onImportTessDataClick,
             onOpenKnowledgeMemory = { showKnowledgeSheet = true },
             onReplayOnboarding = {
                 showSettingsScreen = false
@@ -243,6 +224,7 @@ fun IstraqDashboardScreen(
                 onClearCrashLog()
                 scope.launch { snackbarHostState.showSnackbar("تم مسح سجل الأعطال") }
             },
+            modelsFetchError = modelsFetchError,
             accountBackendLabel = accountBackendLabel,
             accountSessionState = accountSessionState,
             isGoogleSignInAvailable = isGoogleSignInAvailable,
@@ -267,7 +249,7 @@ fun IstraqDashboardScreen(
             onFetchModels = onFetchModels,
             onTestConnection = onTestConnection,
             onProviderChanged = onClearConnectionTest,
-            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
+            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
                 onSaveAllSettings(
                     providerTier,
                     provider,
@@ -282,7 +264,6 @@ fun IstraqDashboardScreen(
                     removeHamza,
                     riddlesModeEnabled,
                     useSearch,
-                    useLocalOcr,
                     thinkingMode,
                     autoStop,
                     manualTopic,
@@ -313,7 +294,6 @@ fun IstraqDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         DashboardHeroHeader(
-                            isServiceRunning = uiState.isServiceRunning,
                             isSignedIn = accountSessionState is SessionState.Active,
                             syncEnabled = syncPreferences.syncEnabled,
                             isDarkTheme = isDarkTheme,
@@ -328,21 +308,9 @@ fun IstraqDashboardScreen(
                             syncEnabled = syncPreferences.syncEnabled,
                             onStartFloatingClick = onStartFloatingClick,
                             onStopFloatingClick = onStopFloatingClick,
-                            onAnalyzeImageClick = onAnalyzeImageClick,
-                            onSubmitPendingImage = onSubmitPendingImage,
-                            onCancelPendingImage = onCancelPendingImage,
-                            onTogglePendingVoice = onTogglePendingVoice,
-                            onDiscussImageResult = onDiscussImageResult,
-                            onToggleDiscussionVoice = onToggleDiscussionVoice,
-                            onAttachExtraDiscussionImage = onAttachExtraDiscussionImage,
-                            onRemoveExtraDiscussionImage = onRemoveExtraDiscussionImage,
-                            onDismissImageResult = onDismissImageAnalysisResult,
-                            onCopyText = { text ->
-                                onCopyText(text)
-                                scope.launch { snackbarHostState.showSnackbar("تم النسخ") }
-                            },
                             onRequestMicPermission = onRequestMicPermission,
                             onRequestOverlayPermission = onRequestOverlayPermission,
+                            onOpenAiSettings = { openSettingsTab(0) },
                         )
 
                         DashboardQuickHub(
@@ -433,7 +401,6 @@ fun IstraqDashboardScreen(
 
 @Composable
 private fun DashboardHeroHeader(
-    isServiceRunning: Boolean,
     isSignedIn: Boolean,
     syncEnabled: Boolean,
     isDarkTheme: Boolean,
@@ -442,107 +409,60 @@ private fun DashboardHeroHeader(
     onOpenSettings: () -> Unit,
 ) {
     val c = IstraqTheme.colors
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            IstraqBrandMark(
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(22.dp)
+                    .testTag("brand_logo"),
+            )
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = c.textPrimary,
+            )
+            if (isSignedIn) {
                 IstraqStatusPill(
-                    label = if (isServiceRunning) "يعمل الآن" else "جاهز",
-                    tone = if (isServiceRunning) IstraqTone.SUCCESS else IstraqTone.GOLD,
-                    showDot = true,
-                )
-                IstraqStatusPill(
-                    label = when {
-                        isSignedIn && syncEnabled -> "متزامن"
-                        isSignedIn -> "حساب متصل"
-                        else -> "محلي"
-                    },
-                    tone = when {
-                        isSignedIn && syncEnabled -> IstraqTone.INFO
-                        isSignedIn -> IstraqTone.GOLD
-                        else -> IstraqTone.NEUTRAL
-                    },
-                    icon = if (isSignedIn && syncEnabled) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
+                    label = if (syncEnabled) "متزامن" else "متصل",
+                    tone = if (syncEnabled) IstraqTone.INFO else IstraqTone.GOLD,
+                    icon = Icons.Outlined.CloudDone,
                     onClick = onOpenAccount,
                 )
             }
+        }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onToggleTheme != null) {
-                    IconButton(
-                        onClick = onToggleTheme,
-                        modifier = Modifier.testTag("theme_toggle_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                            contentDescription = if (isDarkTheme) "الوضع النهاري" else "الوضع الليلي",
-                            tint = c.textSecondary,
-                        )
-                    }
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onToggleTheme != null) {
                 IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("api_settings_header"),
+                    onClick = onToggleTheme,
+                    modifier = Modifier.testTag("theme_toggle_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = "الإعدادات",
-                        tint = c.gold,
+                        imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = if (isDarkTheme) "الوضع العاجي الدافئ" else "الوضع الفحمي الليلي",
+                        tint = c.textSecondary,
                     )
                 }
             }
-        }
-
-        // Refined brand banner with subtle radial halo
-        Surface(
-            shape = RoundedCornerShape(IstraqRadius.card),
-            color = c.surface,
-            border = BorderStroke(1.dp, c.hairline),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                c.gold.copy(alpha = if (c.isDark) 0.08f else 0.06f),
-                                Color.Transparent,
-                            )
-                        )
-                    )
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                contentAlignment = Alignment.Center,
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("api_settings_header"),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.istraq_wordmark_transparent),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth(0.54f)
-                            .height(62.dp)
-                            .testTag("brand_logo"),
-                    )
-                    Text(
-                        text = stringResource(R.string.hero_tagline),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "الإعدادات",
+                    tint = c.textPrimary,
+                )
             }
         }
     }
@@ -555,152 +475,156 @@ private fun DashboardPrimaryDeck(
     syncEnabled: Boolean,
     onStartFloatingClick: () -> Unit,
     onStopFloatingClick: () -> Unit,
-    onAnalyzeImageClick: () -> Unit,
-    onSubmitPendingImage: (String) -> Unit,
-    onCancelPendingImage: () -> Unit,
-    onTogglePendingVoice: ((String) -> Unit) -> Unit,
-    onDiscussImageResult: (String) -> Unit,
-    onToggleDiscussionVoice: () -> Unit,
-    onAttachExtraDiscussionImage: () -> Unit,
-    onRemoveExtraDiscussionImage: (Int) -> Unit,
-    onDismissImageResult: () -> Unit,
-    onCopyText: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
+    onOpenAiSettings: () -> Unit,
 ) {
     val c = IstraqTheme.colors
+    val activeModel = remember(uiState.selectedProvider, uiState.providerModels) {
+        val saved = uiState.providerModels[uiState.selectedProvider].orEmpty().trim()
+        if (uiState.selectedProvider == AiProvider.GEMINI) saved
+        else saved.ifEmpty { uiState.selectedProvider.defaultModel }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        AnimatedVisibility(
-            visible = !uiState.permissions.allCoreGranted,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!uiState.permissions.hasMic) {
-                    PermissionPromptRow(
-                        label = "صلاحية الميكروفون مطلوبة للالتقاط الصوتي",
-                        modifier = Modifier.testTag("mic_permission_badge"),
-                        onClick = onRequestMicPermission,
-                    )
-                }
-                if (!uiState.permissions.hasOverlay) {
-                    PermissionPromptRow(
-                        label = "صلاحية الظهور فوق التطبيقات مطلوبة",
-                        modifier = Modifier.testTag("overlay_permission_badge"),
-                        onClick = onRequestOverlayPermission,
-                    )
-                }
-            }
-        }
-
-        if (!uiState.isServiceRunning) {
-            IstraqPrimaryButton(
-                text = "تشغيل استراق",
-                icon = Icons.Rounded.PlayArrow,
-                height = 62.dp,
-                onClick = onStartFloatingClick,
-                modifier = Modifier.testTag("start_floating_button"),
-            )
-        } else {
-            IstraqSecondaryButton(
-                text = "إيقاف استراق",
-                icon = Icons.Rounded.Stop,
-                tone = IstraqTone.ERROR,
-                height = 62.dp,
-                onClick = onStopFloatingClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("stop_floating_button"),
-            )
-        }
-
-        IstraqSecondaryButton(
-            text = if (uiState.isAnalyzingImage) "جاري تحليل الصورة..." else stringResource(R.string.action_analyze_image),
-            icon = Icons.Outlined.ImageSearch,
-            loading = uiState.isAnalyzingImage,
-            enabled = !uiState.isAnalyzingImage,
-            height = 50.dp,
-            onClick = onAnalyzeImageClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("analyze_image_button"),
-        )
-
-        AnimatedVisibility(
-            visible = uiState.hasPendingImage,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            PendingImageNoteCard(
-                imageBytes = uiState.pendingImageBytes,
-                isRecordingVoice = uiState.isRecordingPendingVoice,
-                voiceMessage = uiState.discussionVoiceMessage,
-                onToggleVoice = onTogglePendingVoice,
-                onSend = onSubmitPendingImage,
-                onCancel = onCancelPendingImage,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = uiState.isAnalyzingImage && uiState.imageAnalysisResult == null && uiState.streamingImageAnswer.isNotBlank(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            StreamingImagePreviewCard(streamingAnswer = uiState.streamingImageAnswer)
-        }
-
-        AnimatedVisibility(
-            visible = uiState.imageAnalysisResult != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            uiState.imageAnalysisResult?.let { result ->
-                InlineImageAnalysisCard(
-                    result = result,
-                    isUpdating = uiState.isAnalyzingImage,
-                    streamingAnswer = uiState.streamingImageAnswer,
-                    extraImages = uiState.extraDiscussionImages,
-                    isRecordingVoice = uiState.isRecordingDiscussionVoice,
-                    voiceMessage = uiState.discussionVoiceMessage,
-                    onCopy = {
-                        val toCopy = if (result.isError) result.technicalDetails.ifBlank { result.answer } else result.answer
-                        onCopyText(toCopy)
-                    },
-                    onDiscussSubmit = onDiscussImageResult,
-                    onToggleDiscussionVoice = onToggleDiscussionVoice,
-                    onAttachExtraImage = onAttachExtraDiscussionImage,
-                    onRemoveExtraImage = onRemoveExtraDiscussionImage,
-                    onDismiss = onDismissImageResult,
-                )
-            }
-        }
-
-        // Scannable status strip (preserves compact_status_bar testTag)
+        // Calm centered hero launch stage
         Surface(
-            shape = RoundedCornerShape(IstraqRadius.control),
+            shape = RoundedCornerShape(IstraqRadius.sheet),
             color = c.surface,
             border = BorderStroke(1.dp, c.hairline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 30.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .background(
+                                color = if (uiState.isServiceRunning) c.success else c.textMuted,
+                                shape = CircleShape,
+                            ),
+                    )
+                    Text(
+                        text = if (uiState.isServiceRunning) "يعمل الآن" else "متوقف",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = c.textPrimary,
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = uiState.selectedProvider.displayNameAr,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (activeModel.isNotEmpty()) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = activeModel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.gold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Surface(
+                            onClick = onOpenAiSettings,
+                            shape = RoundedCornerShape(IstraqRadius.pill),
+                            color = c.goldSoft,
+                            border = BorderStroke(1.dp, c.goldBorder),
+                        ) {
+                            Text(
+                                text = "اختر نموذج Gemini من الإعدادات",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.gold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                if (!uiState.isServiceRunning) {
+                    IstraqPrimaryButton(
+                        text = "تشغيل استراق",
+                        icon = Icons.Rounded.PlayArrow,
+                        height = 58.dp,
+                        onClick = onStartFloatingClick,
+                        modifier = Modifier.testTag("start_floating_button"),
+                    )
+                } else {
+                    IstraqSecondaryButton(
+                        text = "إيقاف استراق",
+                        icon = Icons.Rounded.Stop,
+                        tone = IstraqTone.ERROR,
+                        height = 58.dp,
+                        onClick = onStopFloatingClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stop_floating_button"),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !uiState.permissions.allCoreGranted,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!uiState.permissions.hasMic) {
+                            PermissionPromptRow(
+                                label = "صلاحية الميكروفون مطلوبة للالتقاط الصوتي",
+                                modifier = Modifier.testTag("mic_permission_badge"),
+                                onClick = onRequestMicPermission,
+                            )
+                        }
+                        if (!uiState.permissions.hasOverlay) {
+                            PermissionPromptRow(
+                                label = "صلاحية الظهور فوق التطبيقات مطلوبة",
+                                modifier = Modifier.testTag("overlay_permission_badge"),
+                                onClick = onRequestOverlayPermission,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hairline-framed compact status row (preserves compact_status_bar testTag)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("compact_status_bar"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            HorizontalDivider(thickness = 1.dp, color = c.hairline)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 IstraqStatusPill(label = uiState.manualTopic, tone = IstraqTone.GOLD)
                 IstraqStatusPill(label = uiState.activeGuideLabel, tone = IstraqTone.NEUTRAL)
                 IstraqStatusPill(label = "${uiState.learnedExamples.size} مثال", tone = IstraqTone.NEUTRAL)
-                if (uiState.lexiconStatus.isLoaded) {
-                    IstraqStatusPill(label = "معجم محلي", tone = IstraqTone.SUCCESS)
-                }
                 if (uiState.riddlesModeEnabled) {
                     IstraqStatusPill(label = "وضع الألغاز", tone = IstraqTone.INFO)
                 }
@@ -708,6 +632,7 @@ private fun DashboardPrimaryDeck(
                     IstraqStatusPill(label = "مزامنة", tone = IstraqTone.INFO)
                 }
             }
+            HorizontalDivider(thickness = 1.dp, color = c.hairline)
         }
     }
 }
@@ -759,8 +684,8 @@ private fun DashboardQuickHub(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             IstraqQuickActionTile(
-                title = "الدليل والمعجم",
-                subtitle = if (uiState.lexiconStatus.isLoaded) "معجم .db متصل" else uiState.activeGuideLabel,
+                title = "إدارة الأدلة",
+                subtitle = uiState.activeGuideLabel,
                 icon = Icons.AutoMirrored.Outlined.MenuBook,
                 tone = IstraqTone.GOLD,
                 onClick = onOpenFilesTab,
@@ -772,8 +697,8 @@ private fun DashboardQuickHub(
                 title = "الحساب والمزامنة",
                 subtitle = when {
                     accountSessionState is SessionState.Active && syncEnabled -> "مزامنة مفعّلة"
-                    accountSessionState is SessionState.Active -> "متصل • محلي"
-                    else -> "محلي دون حساب"
+                    accountSessionState is SessionState.Active -> "حساب متصل"
+                    else -> "اختياري دون حساب"
                 },
                 icon = if (accountSessionState is SessionState.Active) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
                 tone = if (accountSessionState is SessionState.Active) IstraqTone.INFO else IstraqTone.NEUTRAL,

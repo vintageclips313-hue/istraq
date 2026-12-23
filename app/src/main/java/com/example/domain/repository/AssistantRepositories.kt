@@ -4,9 +4,6 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
-import com.example.domain.model.LetterConstraintKind
-import com.example.domain.model.LexiconQueryHint
-import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
@@ -30,7 +27,6 @@ interface PreferencesRepository {
     fun setAutoStopOnSilence(enabled: Boolean)
     fun setVoiceInputMode(mode: VoiceInputMode)
     fun setScreenCaptureMode(mode: ScreenCaptureMode)
-    fun setUseLocalOcrForImages(enabled: Boolean)
     fun setShowScreenshotInPill(enabled: Boolean)
     fun setPillScale(scale: Float)
     fun setPillAlpha(alpha: Float)
@@ -42,6 +38,11 @@ interface PreferencesRepository {
         modelName: String,
         customBaseUrl: String = "",
     )
+    fun saveFetchedModels(
+        provider: AiProvider,
+        models: List<String>,
+        fetchedAtMs: Long,
+    ) {}
 
     fun saveApiSettings(apiKey: String, modelName: String) {
         val current = currentSnapshot()
@@ -73,30 +74,12 @@ interface PreferencesRepository {
     suspend fun clearAllLocalData(): Boolean = true
 }
 
-interface ArabicLexiconRepository {
-    val status: StateFlow<LexiconStatus>
-
-    fun queryForHint(
-        spokenOrTopicText: String,
-        constraintKind: LetterConstraintKind? = null,
-        seedWords: List<String> = emptyList(),
-    ): LexiconQueryHint
-
-    fun deleteLexicon()
-}
-
-interface OcrTextExtractor {
-    fun isReady(): Boolean
-    fun extractArabicText(imageBytes: ByteArray): Result<String>
-}
-
 data class AiRequestConfig(
     val provider: AiProvider = AiProvider.GEMINI,
     val apiKey: String = "",
-    val modelName: String = AiProvider.GEMINI.defaultModel,
+    val modelName: String = "",
     val customBaseUrl: String = "",
     val useGoogleSearch: Boolean = true,
-    val useLocalOcr: Boolean = false,
     val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val whisperProvider: AiProvider? = null,
@@ -109,9 +92,6 @@ data class AiRequestConfig(
     val matchedRiddleFile: String = "disabled",
     val riddleHint: String = "",
     val systemInstruction: String = "",
-    val lexiconCandidates: List<String> = emptyList(),
-    val lexiconDefinitions: List<String> = emptyList(),
-    val lexiconCollocations: List<String> = emptyList(),
 )
 
 interface VoiceAssistantGateway {

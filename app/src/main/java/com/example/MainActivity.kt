@@ -14,7 +14,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.SnackbarHostState
@@ -25,7 +24,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.ui.IstraqDashboardScreen
@@ -41,7 +39,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         configureAppCheck(this, intent)
-        handleIncomingSharedImage(intent)
 
         val darkBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(
@@ -62,6 +59,7 @@ class MainActivity : ComponentActivity() {
             }
             IstraqTheme(darkTheme = isDarkTheme) {
                 val fetchedModels by viewModel.fetchedModels.collectAsStateWithLifecycle()
+                val modelsFetchError by viewModel.modelsFetchError.collectAsStateWithLifecycle()
                 val isFetchingModels by viewModel.isFetchingModels.collectAsStateWithLifecycle()
                 val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
                 val accountSessionState by viewModel.accountSessionState.collectAsStateWithLifecycle()
@@ -74,42 +72,6 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var pendingAutoStart by remember { mutableStateOf(false) }
                 var showSplash by rememberSaveable { mutableStateOf(true) }
-
-                val pickVisualMediaLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.PickVisualMedia()
-                ) { uri ->
-                    if (uri != null) {
-                        viewModel.prepareImageForAnalysis(uri)
-                    }
-                }
-
-                val extraDiscussionImagePickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.PickVisualMedia()
-                ) { uri ->
-                    if (uri != null) {
-                        viewModel.addExtraDiscussionImage(uri)
-                    }
-                }
-
-                var pendingMicGrantedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-                val tessTrainedDataPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri != null) {
-                        viewModel.importTessTrainedDataFromUri(uri) { result ->
-                            scope.launch {
-                                result.onSuccess {
-                                    snackbarHostState.showSnackbar("تم استيراد ملف اللغة العربية (ara.traineddata)")
-                                }.onFailure { err ->
-                                    snackbarHostState.showSnackbar(
-                                        err.localizedMessage ?: "تعذر استيراد ara.traineddata"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
 
                 val documentPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
@@ -125,26 +87,6 @@ class MainActivity : ComponentActivity() {
                                 snackbarHostState.showSnackbar(
                                     result.errorMessage.ifBlank { "صيغة الملف غير مدعومة، يُقبل ملف .json فقط" }
                                 )
-                            }
-                        }
-                    }
-                }
-
-                val lexiconPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri != null) {
-                        viewModel.importLexiconFromUri(uri) { result ->
-                            scope.launch {
-                                result.onSuccess { status ->
-                                    snackbarHostState.showSnackbar(
-                                        "تم تحميل المعجم (${status.wordCount} كلمة)"
-                                    )
-                                }.onFailure { err ->
-                                    snackbarHostState.showSnackbar(
-                                        err.localizedMessage ?: "تعذر استيراد ملف المعجم"
-                                    )
-                                }
                             }
                         }
                     }
@@ -222,11 +164,7 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestPermission()
                 ) { granted ->
                     viewModel.refreshPermissions()
-                    val pendingAction = pendingMicGrantedAction
-                    pendingMicGrantedAction = null
-                    if (granted && pendingAction != null) {
-                        pendingAction()
-                    } else if (granted && pendingAutoStart) {
+                    if (granted && pendingAutoStart) {
                         val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(
                                 this@MainActivity,
@@ -247,20 +185,6 @@ class MainActivity : ComponentActivity() {
                             "صلاحية الميكروفون مطلوبة لالتقاط السؤال الصوتي",
                             Toast.LENGTH_SHORT
                         ).show()
-                    }
-                }
-
-                fun runWithMicPermission(action: () -> Unit) {
-                    val hasMic = ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
-                        action()
-                    } else {
-                        pendingAutoStart = false
-                        pendingMicGrantedAction = action
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
 
@@ -309,29 +233,6 @@ class MainActivity : ComponentActivity() {
                         snackbarHostState = snackbarHostState,
                         onStartFloatingClick = { startFloatingFlow() },
                         onStopFloatingClick = { viewModel.stopFloatingService() },
-                        onAnalyzeImageClick = {
-                            pickVisualMediaLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        onSubmitPendingImage = { note -> viewModel.submitPendingImage(note) },
-                        onCancelPendingImage = { viewModel.cancelPendingImage() },
-                        onTogglePendingVoice = { onTranscribed ->
-                            runWithMicPermission {
-                                viewModel.togglePendingImageVoiceRecording(onTranscribed)
-                            }
-                        },
-                        onDiscussImageResult = { note -> viewModel.discussImageResult(note) },
-                        onToggleDiscussionVoice = {
-                            runWithMicPermission { viewModel.toggleDiscussionVoiceRecording() }
-                        },
-                        onAttachExtraDiscussionImage = {
-                            extraDiscussionImagePickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        onRemoveExtraDiscussionImage = { index -> viewModel.removeExtraDiscussionImage(index) },
-                        onDismissImageAnalysisResult = { viewModel.dismissImageAnalysisResult() },
                         onRequestMicPermission = {
                             pendingAutoStart = false
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -360,20 +261,6 @@ class MainActivity : ComponentActivity() {
                                 arrayOf("text/*", "application/json", "application/octet-stream")
                             )
                         },
-                        onImportLexiconClick = {
-                            lexiconPickerLauncher.launch(
-                                arrayOf(
-                                    "application/octet-stream",
-                                    "application/x-sqlite3",
-                                    "application/vnd.sqlite3",
-                                    "*/*",
-                                )
-                            )
-                        },
-                        onDeleteLexiconClick = { viewModel.deleteLexicon() },
-                        onImportTessDataClick = {
-                            tessTrainedDataPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                        },
                         onExportMemoryClick = {
                             exportMemoryLauncher.launch("istraq_memory.json")
                         },
@@ -388,6 +275,7 @@ class MainActivity : ComponentActivity() {
                         onClearHistory = { viewModel.clearHistoryAndResetContext() },
                         onCopyText = { text -> viewModel.copyTextToClipboard(text) },
                         onClearCrashLog = { viewModel.clearCrashLog() },
+                        modelsFetchError = modelsFetchError,
                         accountBackendLabel = viewModel.accountBackendLabel,
                         accountSessionState = accountSessionState,
                         isGoogleSignInAvailable = viewModel.isGoogleSignInAvailable,
@@ -462,7 +350,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onFinishOnboarding = { viewModel.completeOnboarding() },
                         onReplayOnboarding = { viewModel.openOnboardingReplay() },
-                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, useLocalOcr, thinkingMode, autoStop, manualTopic ->
+                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
                             viewModel.saveAllSettings(
                                 providerTier = providerTier,
                                 provider = provider,
@@ -477,7 +365,6 @@ class MainActivity : ComponentActivity() {
                                 removeHamza = removeHamza,
                                 riddlesModeEnabled = riddlesModeEnabled,
                                 useGoogleSearch = useSearch,
-                                useLocalOcrForImages = useLocalOcr,
                                 thinkingMode = thinkingMode,
                                 autoStopOnSilence = autoStop,
                                 manualTopic = manualTopic,
@@ -494,17 +381,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingSharedImage(intent)
-    }
-
-    private fun handleIncomingSharedImage(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val mime = intent.type.orEmpty()
-        if (!mime.startsWith("image/", ignoreCase = true)) return
-        val sharedUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            ?: return
-        viewModel.prepareImageForAnalysis(sharedUri)
-        intent.action = null
     }
 
     override fun onResume() {

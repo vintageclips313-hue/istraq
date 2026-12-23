@@ -663,7 +663,7 @@ class CloudSyncEngine(
             removeHamza = data["removeHamza"] as? Boolean ?: false,
             riddlesModeEnabled = data["riddlesModeEnabled"] as? Boolean ?: false,
             useGoogleSearch = data["useGoogleSearch"] as? Boolean ?: true,
-            useLocalOcrForImages = data["useLocalOcrForImages"] as? Boolean ?: false,
+            useLocalOcrForImages = false,
             thinkingMode = (data["thinkingMode"] as? String).orEmpty(),
             voiceInputMode = (data["voiceInputMode"] as? String).orEmpty(),
             screenCaptureMode = (data["screenCaptureMode"] as? String).orEmpty(),

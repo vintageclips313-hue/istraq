@@ -5,7 +5,6 @@ import android.util.Base64
 import android.util.Log
 import com.example.domain.model.AiProvider
 import com.example.domain.model.ElapsedTimeFormatter
-import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceQueryResult
@@ -80,7 +79,15 @@ class GeminiClient(
     ): VoiceQueryResult {
         val effectiveStartMs = if (startMs > 0L) startMs else SystemClock.elapsedRealtime()
         val modelName = InputValidation.sanitizeModelName(config.modelName)
-            .ifEmpty { AiProvider.GEMINI.defaultModel }
+        if (modelName.isEmpty()) {
+            return VoiceQueryResult(
+                answer = "لم يتم اختيار نموذج Gemini بعد. افتح الإعدادات، اضغط جلب النماذج المتاحة لحسابك، واختر نموذجاً.",
+                topic = "تنبيه",
+                elapsedMs = 0L,
+                isError = true,
+                modelUsed = "",
+            )
+        }
         val apiKey = config.apiKey.trim()
         if (!rateLimiter.tryAcquire()) {
             val waitSec = ((rateLimiter.retryAfterMs() + 999L) / 1000L).coerceAtLeast(1L)
@@ -125,37 +132,66 @@ class GeminiClient(
         customBaseUrl: String,
     ): Result<List<String>> {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return Result.success(provider.suggestedModels)
-        val url = "https://generativelanguage.googleapis.com/v1beta/models"
-        val req = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", cleanKey)
-            .get()
-            .build()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("أدخل مفتاح Gemini API أولاً لجلب النماذج المتاحة فعلياً لحسابك.")
+            )
+        }
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val sanitized = UserErrorSanitizer.fromHttpFailure(
-                        code = resp.code,
-                        responseBody = body,
-                        providerLabel = AiProvider.GEMINI.displayNameAr,
-                    )
-                    error("${sanitized.userMessage} | ${sanitized.technicalDetails}")
+            val collected = linkedSetOf<String>()
+            var pageToken: String? = null
+            var pages = 0
+            do {
+                pages++
+                val url = buildString {
+                    append("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+                    if (!pageToken.isNullOrBlank()) {
+                        append("&pageToken=")
+                        append(java.net.URLEncoder.encode(pageToken, Charsets.UTF_8.name()))
+                    }
                 }
-                val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
-                val list = buildList {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", cleanKey)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val sanitized = UserErrorSanitizer.fromHttpFailure(
+                            code = resp.code,
+                            responseBody = body,
+                            providerLabel = AiProvider.GEMINI.displayNameAr,
+                        )
+                        error("${sanitized.userMessage} | ${sanitized.technicalDetails}")
+                    }
+                    val root = JSONObject(body)
+                    val arr = root.optJSONArray("models") ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val methods = obj.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
-                        if (methods.contains("generateContent")) {
+                        val methodsArr = obj.optJSONArray("supportedGenerationMethods")
+                        var supportsGenerate = false
+                        if (methodsArr != null) {
+                            for (m in 0 until methodsArr.length()) {
+                                if (methodsArr.optString(m) == "generateContent") {
+                                    supportsGenerate = true
+                                    break
+                                }
+                            }
+                        }
+                        if (supportsGenerate) {
                             val id = obj.optString("name", "").removePrefix("models/").trim()
-                            if (id.isNotEmpty() && id.startsWith("gemini-")) add(id)
+                            if (id.isNotEmpty()) collected.add(id)
                         }
                     }
-                }.distinct()
-                if (list.isEmpty()) provider.suggestedModels else (provider.suggestedModels + list).distinct()
+                    pageToken = root.optString("nextPageToken", "").trim().takeIf { it.isNotEmpty() }
+                }
+            } while (!pageToken.isNullOrBlank() && pages < MAX_MODEL_PAGES)
+
+            if (collected.isEmpty()) {
+                error("لم يُعثر على أي نموذج يدعم generateContent لهذا المفتاح.")
             }
+            collected.toList().sorted()
         }
     }
 
@@ -218,13 +254,8 @@ class GeminiClient(
         }
     }
 
-    private fun modelAttemptChain(primaryModel: String): List<String> {
-        return listOf(
-            primaryModel,
-            PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
-            STABLE_FAST_BACKUP_MODEL,
-        ).distinct()
-    }
+    // Strictly execute ONLY the user-selected model with zero silent fallback.
+    private fun selectedModelOnly(primaryModel: String): List<String> = listOf(primaryModel)
 
     private suspend fun askViaFirebase(
         payload: QueryPayload,
@@ -254,7 +285,7 @@ class GeminiClient(
             text(promptText)
         }
 
-        val models = modelAttemptChain(modelName)
+        val models = selectedModelOnly(modelName)
         val attemptTrail = mutableListOf<String>()
         var lastError: Throwable? = null
         var lastModel = modelName
@@ -264,7 +295,7 @@ class GeminiClient(
             currentCoroutineContext().ensureActive()
             lastModel = candidateModel
             var useSearchHere = useGoogleSearch && !searchDisabledAfterUnsupported
-            val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+            val timeoutMs = PRIMARY_TIMEOUT_MS
             val attemptStart = SystemClock.elapsedRealtime()
             var lastEmitted = ""
 
@@ -383,7 +414,7 @@ class GeminiClient(
         startMs: Long,
         onPartialText: ((String) -> Unit)?,
     ): VoiceQueryResult {
-        val models = modelAttemptChain(modelName)
+        val models = selectedModelOnly(modelName)
         val attemptTrail = mutableListOf<String>()
         var lastThrown: Throwable? = null
         var lastOutcome: RestOutcome? = null
@@ -391,12 +422,12 @@ class GeminiClient(
         var searchDisabledAfterUnsupported = false
         var retriedBusyOnce = false
 
-        // Each model in the chain is attempted cleanly while preserving thinkingMode and Search.
+        // Execute strictly the selected model while preserving thinkingMode and Search.
         for ((idx, candidateModel) in models.withIndex()) {
             currentCoroutineContext().ensureActive()
             lastModel = candidateModel
             var includeSearch = useGoogleSearch && !searchDisabledAfterUnsupported
-            val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+            val timeoutMs = PRIMARY_TIMEOUT_MS
             val attemptStart = SystemClock.elapsedRealtime()
 
             try {
@@ -837,9 +868,8 @@ class GeminiClient(
 
     companion object {
         private const val TAG = "GeminiClient"
-        private const val STABLE_FAST_BACKUP_MODEL = "gemini-3.8-flash"
+        private const val MAX_MODEL_PAGES = 5
         private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 25_000L
         private const val TRANSIENT_BACKOFF_MS = 650L
         private const val MAX_OUTPUT_TOKENS = 4096
         private val RETRY_BACKOFF_HTTP_CODES = setOf(429, 503)

@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="obsidian_bg">#FF09090B</color>
-    <color name="obsidian_surface">#FF141418</color>
-    <color name="gold_primary">#FFD4AF37</color>
-    <color name="gold_light">#FFF5D77F</color>
-    <color name="emerald_ok">#FF10B981</color>
-    <color name="crimson_rec">#FFEF4444</color>
+    <color name="ivory_bg">#FFFAF7F1</color>
+    <color name="obsidian_bg">#FF111214</color>
+    <color name="obsidian_surface">#FF191B1F</color>
+    <color name="gold_primary">#FF8A6D3B</color>
+    <color name="gold_light">#FFC7AB70</color>
+    <color name="emerald_ok">#FF216B49</color>
+    <color name="crimson_rec">#FFA63434</color>
 </resources>

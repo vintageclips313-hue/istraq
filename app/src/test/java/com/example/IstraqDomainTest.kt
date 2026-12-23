@@ -6,14 +6,10 @@ import com.example.data.ai.GatewayRouter
 import com.example.data.ai.QueryPayload
 import com.example.data.ai.SpeechToTextEngine
 import com.example.domain.model.AiProvider
-import com.example.domain.model.ArabicRareLexiconIndex
 import com.example.domain.model.ElapsedTimeFormatter
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
-import com.example.domain.model.LetterConstraintKind
-import com.example.domain.model.LexiconQueryHint
-import com.example.domain.model.LexiconStatus
 import com.example.domain.model.MatchRiddleRuleUseCase
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
@@ -27,8 +23,6 @@ import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
 import com.example.domain.model.VoiceQueryResult
 import com.example.domain.repository.AiRequestConfig
-import com.example.domain.repository.ArabicLexiconRepository
-import com.example.domain.repository.OcrTextExtractor
 import com.example.domain.repository.PreferencesRepository
 import com.example.domain.repository.VoiceAssistantGateway
 import com.example.domain.usecase.ArabicLetterValidator
@@ -354,23 +348,10 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `arabic rare lexicon index resolves dialects and rare competition vocabulary offline`() {
-        val dialectHint = ArabicRareLexiconIndex.lookup("شنو معنى العسجد هسه")
-        assertTrue(dialectHint.candidates.contains("العسجد"))
-        assertTrue(dialectHint.matchedDefinitions.any { it.contains("عراقية") || it.contains("خليجية") })
-        assertTrue(dialectHint.matchedDefinitions.any { it.contains("العسجد") && it.contains("الذهب") })
-
-        val anagramHint = ArabicRareLexiconIndex.lookup("بحر", constraintKind = LetterConstraintKind.ANAGRAM_2)
-        assertTrue(anagramHint.candidates.contains("حرب"))
-        assertTrue(anagramHint.candidates.contains("حبر"))
-    }
-
-    @Test
-    fun `gateway router delegates providers, retries invalid letter constraints, and blends lexicon alternatives`() = runTest {
+    fun `gateway router delegates providers and retries invalid letter constraints`() = runTest {
         var geminiCalls = 0
         var openAiCalls = 0
         var anthropicCalls = 0
-        var lastOpenAiSystemInstruction = ""
 
         var streamedPartials = mutableListOf<String>()
         val fakeGemini = object : AiProviderClient {
@@ -421,7 +402,6 @@ class IstraqDomainTest {
                 onPartialText: ((String) -> Unit)?,
             ): VoiceQueryResult {
                 openAiCalls++
-                lastOpenAiSystemInstruction = config.systemInstruction
                 return VoiceQueryResult(
                     answer = "الذهب",
                     topic = "عام",
@@ -467,22 +447,16 @@ class IstraqDomainTest {
             anthropicClient = fakeAnthropic,
             sttEngine = fakeStt,
             letterValidator = ArabicLetterValidator(),
-            lexiconLookup = { _, _ ->
-                LexiconQueryHint(
-                    candidates = listOf("الذهب", "الفضة", "البلاتين"),
-                    matchedDefinitions = listOf("الذهب: معدن أصفر نفيس"),
-                )
-            },
         )
 
-        // 1. Gemini audio triggers conditional retry because 1st anagram is invalid, forwards streaming partials, and keeps lexicon alternatives
+        // 1. Gemini audio triggers conditional retry because 1st anagram is invalid and forwards streaming partials
         val gemRes = router.askFromAudio(
             audioBytes = byteArrayOf(1, 2, 3),
             contextHint = "",
             config = AiRequestConfig(
                 provider = AiProvider.GEMINI,
                 voiceInputMode = VoiceInputMode.DIRECT_AUDIO,
-                lexiconCandidates = listOf("بحر / حبر", "رحب"),
+                modelName = "gemini-selected-test",
             ),
             onPartialAnswer = { streamedPartials.add(it) },
         )
@@ -490,9 +464,8 @@ class IstraqDomainTest {
         assertEquals("بحر / حبر", gemRes.answer)
         assertTrue(streamedPartials.contains("بحر"))
         assertTrue(gemRes.alternatives.contains("ربح"))
-        assertTrue(gemRes.alternatives.contains("رحب"))
 
-        // 2. OpenAI routes audio through STT first, runs lexiconLookup, picks AI best word, blends unused candidates, and replaces bogus elapsedMs
+        // 2. OpenAI routes audio through STT first and replaces bogus elapsedMs
         val openAiRes = router.askFromAudio(
             audioBytes = byteArrayOf(4, 5),
             contextHint = "",
@@ -500,8 +473,7 @@ class IstraqDomainTest {
         )
         assertEquals(1, openAiCalls)
         assertEquals("الذهب", openAiRes.answer)
-        assertTrue(lastOpenAiSystemInstruction.contains("الذهب: معدن أصفر نفيس"))
-        assertTrue(openAiRes.alternatives.contains("الفضة"))
+        assertTrue(openAiRes.alternatives.contains("النحاس"))
         assertFalse(openAiRes.alternatives.contains("الذهب"))
         assertTrue(openAiRes.elapsedMs in 0L..ElapsedTimeFormatter.MAX_VALID_ELAPSED_MS)
 
@@ -516,7 +488,7 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `process voice, text with local lexicon, image, alternatives, confirmation, and correction loop work end to end`() = runTest {
+    fun `process voice, text, image, alternatives, confirmation, and correction loop work end to end`() = runTest {
         val fakePrefs = FakePreferencesRepository(
             PreferencesSnapshot(
                 removeHamza = true,
@@ -611,31 +583,12 @@ class IstraqDomainTest {
             ): Result<String> = Result.success("تم الاتصال")
         }
 
-        val fakeLexicon = object : ArabicLexiconRepository {
-            override val status: StateFlow<LexiconStatus> = MutableStateFlow(
-                LexiconStatus(isLoaded = true, wordCount = 12_500, fileName = "lexicon.db")
-            )
-
-            override fun queryForHint(
-                spokenOrTopicText: String,
-                constraintKind: LetterConstraintKind?,
-                seedWords: List<String>,
-            ): LexiconQueryHint = LexiconQueryHint(
-                candidates = listOf("أبوظبي", "العين"),
-                matchedDefinitions = listOf("أبوظبي: عاصمة دولة الإمارات العربية المتحدة"),
-                lookupElapsedMs = 2L,
-            )
-
-            override fun deleteLexicon() = Unit
-        }
-
         val sessionUseCase = ManageSessionContextUseCase()
         val useCase = ProcessVoiceQuestionUseCase(
             preferencesRepository = fakePrefs,
             voiceAssistantGateway = fakeGateway,
             sessionContextUseCase = sessionUseCase,
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
-            arabicLexiconRepository = fakeLexicon,
         )
 
         // Direct audio path
@@ -648,11 +601,10 @@ class IstraqDomainTest {
         assertEquals("بحر حرب", audioRes.topic)
         assertEquals("بحر حرب: قائد / قذف", fakePrefs.currentSnapshot().history.first().heard)
 
-        // Spoken text STT path injects local lexicon candidates & definitions
+        // Spoken text STT path formats answer and preserves non-duplicate alternatives
         val textRes = useCase.processSpokenText("ما هي عاصمة الإمارات")
         assertFalse(textRes.isError)
         assertEquals("ابوظبي", textRes.answer)
-        assertEquals(listOf("أبوظبي", "العين"), lastConfig?.lexiconCandidates)
         assertEquals(listOf("دبي"), textRes.alternatives)
 
         // User confirms with "صح" (passing rejected alternatives)
@@ -687,103 +639,6 @@ class IstraqDomainTest {
         assertFalse(imageRes.isError)
         assertEquals("مرايا", imageRes.topic)
         assertEquals("اب، با", imageRes.answer)
-    }
-
-    @Test
-    fun `process image uses local OCR text-only routing when enabled and falls back to vision when missing`() = runTest {
-        var textCalls = 0
-        var imageCalls = 0
-        var lastSpoken = ""
-
-        val fakeGateway = object : VoiceAssistantGateway {
-            override suspend fun askFromAudio(
-                audioBytes: ByteArray,
-                contextHint: String,
-                config: AiRequestConfig,
-                onPartialAnswer: ((String) -> Unit)?,
-            ) = VoiceQueryResult("", "عام", elapsedMs = 0L, isError = true)
-
-            override suspend fun askFromText(
-                spokenText: String,
-                contextHint: String,
-                config: AiRequestConfig,
-                onPartialAnswer: ((String) -> Unit)?,
-            ): VoiceQueryResult {
-                textCalls++
-                lastSpoken = spokenText
-                return VoiceQueryResult(
-                    answer = "طوكيو",
-                    topic = "جغرافيا",
-                    heard = "",
-                    elapsedMs = 95L,
-                    isError = false,
-                )
-            }
-
-            override suspend fun askFromImage(
-                imageBytes: ByteArray,
-                contextHint: String,
-                config: AiRequestConfig,
-                onPartialAnswer: ((String) -> Unit)?,
-            ): VoiceQueryResult {
-                imageCalls++
-                return VoiceQueryResult(
-                    answer = "باريس",
-                    topic = "جغرافيا",
-                    heard = "عاصمة فرنسا",
-                    elapsedMs = 150L,
-                    isError = false,
-                )
-            }
-
-            override suspend fun extractSpokenAnswerOnly(audioBytes: ByteArray, topic: String, heardQuestion: String, config: AiRequestConfig) =
-                VoiceQueryResult("", topic, elapsedMs = 0L, isError = true)
-
-            override suspend fun fetchAvailableModels(provider: AiProvider, apiKey: String, customBaseUrl: String) =
-                Result.success(emptyList<String>())
-
-            override suspend fun testConnection(provider: AiProvider, apiKey: String, modelName: String, customBaseUrl: String) =
-                Result.success("ok")
-        }
-
-        val readyOcr = object : OcrTextExtractor {
-            override fun isReady(): Boolean = true
-            override fun extractArabicText(imageBytes: ByteArray): Result<String> =
-                Result.success("ما هي عاصمة اليابان؟")
-        }
-
-        val missingOcr = object : OcrTextExtractor {
-            override fun isReady(): Boolean = false
-            override fun extractArabicText(imageBytes: ByteArray): Result<String> =
-                Result.failure(IllegalStateException("ara.traineddata missing"))
-        }
-
-        val prefs = FakePreferencesRepository(PreferencesSnapshot(useLocalOcrForImages = true))
-        val ocrUseCase = ProcessVoiceQuestionUseCase(
-            preferencesRepository = prefs,
-            voiceAssistantGateway = fakeGateway,
-            sessionContextUseCase = ManageSessionContextUseCase(),
-            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
-            ocrTextExtractor = readyOcr,
-        )
-
-        val ocrRes = ocrUseCase.processImage(byteArrayOf(10, 20))
-        assertEquals(1, textCalls)
-        assertEquals(0, imageCalls)
-        assertEquals("طوكيو", ocrRes.answer)
-        assertEquals("ما هي عاصمة اليابان؟", lastSpoken)
-        assertEquals("ما هي عاصمة اليابان؟", ocrRes.heard)
-
-        val fallbackUseCase = ProcessVoiceQuestionUseCase(
-            preferencesRepository = prefs,
-            voiceAssistantGateway = fakeGateway,
-            sessionContextUseCase = ManageSessionContextUseCase(),
-            formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
-            ocrTextExtractor = missingOcr,
-        )
-        val visionRes = fallbackUseCase.processImage(byteArrayOf(10, 20))
-        assertEquals(1, imageCalls)
-        assertEquals("باريس", visionRes.answer)
     }
 
     @Test
@@ -858,47 +713,17 @@ class IstraqDomainTest {
                 Result.success("ok")
         }
 
-        val readyOcr = object : OcrTextExtractor {
-            override fun isReady(): Boolean = true
-            override fun extractArabicText(imageBytes: ByteArray) = Result.success("من هو مؤسس علم الجبر؟")
-        }
-
-        val ocrErrorUseCase = ProcessVoiceQuestionUseCase(
-            preferencesRepository = FakePreferencesRepository(PreferencesSnapshot(useLocalOcrForImages = true)),
+        val useCase = ProcessVoiceQuestionUseCase(
+            preferencesRepository = FakePreferencesRepository(PreferencesSnapshot()),
             voiceAssistantGateway = failingGateway,
             sessionContextUseCase = ManageSessionContextUseCase(),
             formatArabicAnswerUseCase = FormatArabicAnswerUseCase(),
-            ocrTextExtractor = readyOcr,
         )
-        val preservedErrResult = ocrErrorUseCase.processImage(byteArrayOf(1, 2, 3))
+        val preservedErrResult = useCase.processSpokenText("من هو مؤسس علم الجبر؟")
         assertTrue(preservedErrResult.isError)
         assertEquals("فُقد الاتصال بالإنترنت", preservedErrResult.answer)
         assertEquals("من هو مؤسس علم الجبر؟", preservedErrResult.heard)
         assertTrue(preservedErrResult.technicalDetails.contains("UnknownHostException"))
-    }
-
-    @Test
-    fun `arabic rare lexicon index loads bundled json seed entries cleanly`() {
-        val seedJson = """
-            {
-              "version": 1,
-              "dialects": [
-                { "colloquial": "هلاو", "region": "عراقية", "fusha": "أهلاً" }
-              ],
-              "fushaCore": [
-                { "term": "الإستبرق", "root": "برق", "tag": "أنسجة", "clue": "غليظ الديباج" }
-              ],
-              "rareEntries": [
-                { "term": "اليمامة", "root": "يمم", "tag": "تاريخ", "clue": "إقليم في نجد أو زرقاء اليمامة" }
-              ]
-            }
-        """.trimIndent()
-        val loaded = ArabicRareLexiconIndex.loadSeedFromJson(seedJson)
-        assertTrue(loaded > 0)
-        assertTrue(ArabicRareLexiconIndex.isSeedAssetMerged)
-        val lookup = ArabicRareLexiconIndex.lookup("شنو معنى اليمامة الاستبرق هلاو")
-        assertTrue(lookup.candidates.contains("اليمامة"))
-        assertTrue(lookup.matchedDefinitions.any { it.contains("عراقية") })
     }
 
     @Test
@@ -1208,12 +1033,17 @@ class IstraqDomainTest {
     }
 
     @Test
-    fun `defaults enable local stt and local screenshot without ocr by default`() {
+    fun `defaults enable local stt, warm ivory light theme, and empty gemini model without hardcoded suggestions`() {
         val snapshot = PreferencesSnapshot()
         assertEquals(VoiceInputMode.STT_FIRST, VoiceInputMode.fromPref(null))
         assertEquals(VoiceInputMode.STT_FIRST, snapshot.voiceInputMode)
         assertEquals(ScreenCaptureMode.ACCESSIBILITY_FIRST, snapshot.screenCaptureMode)
-        assertFalse(snapshot.useLocalOcrForImages)
+        assertFalse(snapshot.isDarkTheme)
+        assertEquals("", AiProvider.GEMINI.defaultModel)
+        assertTrue(AiProvider.GEMINI.suggestedModels.isEmpty())
+        assertEquals("", snapshot.activeModelName)
+        val selectedSnap = snapshot.copy(providerModels = mapOf(AiProvider.GEMINI to "gemini-custom-selected"))
+        assertEquals("gemini-custom-selected", selectedSnap.activeModelName)
     }
 
     @Test
@@ -1485,10 +1315,6 @@ class IstraqDomainTest {
             _state.value = _state.value.copy(screenCaptureMode = mode)
         }
 
-        override fun setUseLocalOcrForImages(enabled: Boolean) {
-            _state.value = _state.value.copy(useLocalOcrForImages = enabled)
-        }
-
         override fun setShowScreenshotInPill(enabled: Boolean) {
             _state.value = _state.value.copy(showScreenshotInPill = enabled)
         }
@@ -1518,11 +1344,30 @@ class IstraqDomainTest {
             val keys = _state.value.providerApiKeys.toMutableMap()
             keys[provider] = apiKey
             val models = _state.value.providerModels.toMutableMap()
-            if (modelName.isNotBlank()) models[provider] = modelName
+            if (provider == AiProvider.GEMINI) {
+                models[provider] = modelName.trim()
+            } else if (modelName.isNotBlank()) {
+                models[provider] = modelName.trim()
+            }
             _state.value = _state.value.copy(
                 providerApiKeys = keys,
                 providerModels = models,
                 customBaseUrl = if (provider == AiProvider.CUSTOM) customBaseUrl else _state.value.customBaseUrl,
+            )
+        }
+
+        override fun saveFetchedModels(
+            provider: AiProvider,
+            models: List<String>,
+            fetchedAtMs: Long,
+        ) {
+            val updatedLists = _state.value.providerFetchedModels.toMutableMap()
+            updatedLists[provider] = models
+            val updatedTimestamps = _state.value.providerModelsFetchedAtMs.toMutableMap()
+            updatedTimestamps[provider] = fetchedAtMs
+            _state.value = _state.value.copy(
+                providerFetchedModels = updatedLists,
+                providerModelsFetchedAtMs = updatedTimestamps,
             )
         }
 

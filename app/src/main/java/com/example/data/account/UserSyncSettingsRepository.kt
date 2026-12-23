@@ -159,7 +159,7 @@ data class UserSyncSettings(
                 removeHamza = snapshot.removeHamza,
                 riddlesModeEnabled = snapshot.riddlesModeEnabled,
                 useGoogleSearch = snapshot.useGoogleSearch,
-                useLocalOcrForImages = snapshot.useLocalOcrForImages,
+                useLocalOcrForImages = false,
                 thinkingMode = normalizeThinkingMode(snapshot.thinkingMode.prefValue),
                 voiceInputMode = normalizeVoiceInputMode(snapshot.voiceInputMode.prefValue),
                 screenCaptureMode = normalizeScreenCaptureMode(snapshot.screenCaptureMode.prefValue),

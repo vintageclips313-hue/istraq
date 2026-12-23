@@ -3,7 +3,6 @@ package com.example.data.ai
 import android.os.SystemClock
 import com.example.data.WhisperSttClient
 import com.example.domain.model.AiProvider
-import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ThinkingMode
 import com.example.domain.repository.AiRequestConfig
 import kotlinx.coroutines.CancellationException
@@ -40,7 +39,14 @@ class WhisperAndGeminiSttEngine(
             if (whisperRes.isSuccess) return whisperRes
         }
 
-        // Fallback transcription using Gemini Flash-Lite
+        // Use ONLY the user's explicitly selected Gemini model (never a hardcoded unverified fallback).
+        val selectedGeminiModel = if (config.provider == AiProvider.GEMINI) config.modelName.trim() else ""
+        if (selectedGeminiModel.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("تعذر تفريغ الصوت دون إعداد Whisper أو اختيار نموذج Gemini من الإعدادات.")
+            )
+        }
+
         val transcribePrompt = buildString {
             appendLine("فرّغ الكلام العربي في هذا التسجيل حرفياً بدقة دون أي إضافة أو إجابة.")
             if (vocabularyHint.isNotBlank()) {
@@ -49,11 +55,10 @@ class WhisperAndGeminiSttEngine(
             append("أرجع JSON فقط: {\"answer\":\"النص المنطوق فقط\"}")
         }
 
-        val geminiKey = if (config.provider == AiProvider.GEMINI) config.apiKey.trim() else ""
         val transcribeConfig = AiRequestConfig(
             provider = AiProvider.GEMINI,
-            apiKey = geminiKey,
-            modelName = PreferencesSnapshot.FALLBACK_GEMINI_MODEL,
+            apiKey = config.apiKey.trim(),
+            modelName = selectedGeminiModel,
             useGoogleSearch = false,
             thinkingMode = ThinkingMode.FAST,
         )

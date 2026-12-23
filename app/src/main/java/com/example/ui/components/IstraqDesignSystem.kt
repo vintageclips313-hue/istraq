@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -293,11 +295,13 @@ fun IstraqPrimaryButton(
     val containerColor = when (tone) {
         IstraqTone.ERROR -> c.error
         IstraqTone.SUCCESS -> c.success
-        else -> c.gold
+        IstraqTone.GOLD -> c.textPrimary
+        else -> c.textPrimary
     }
     val contentColor = when (tone) {
         IstraqTone.ERROR, IstraqTone.SUCCESS -> Color.White
-        else -> c.onGold
+        IstraqTone.GOLD -> c.background
+        else -> c.background
     }
 
     Surface(
@@ -751,3 +755,109 @@ fun themeAwareTopicAccent(accentHex: Long, isDark: Boolean): Color {
         else -> Color(accentHex)
     }
 }
+
+@Composable
+fun SettingsChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = IstraqTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(IstraqRadius.pill),
+        color = if (selected) c.goldSoft else c.surfaceSoft,
+        border = BorderStroke(1.dp, if (selected) c.gold else c.hairlineStrong),
+        modifier = modifier.height(IstraqSpacing.touchTarget),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 14.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = if (selected) c.gold else c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Approved Concept 3 brand mark: "Split Capsule" (الكبسولة المقسومة — مساحة سالبة).
+ * Crisp theme-aware geometric vector with a contained steep diagonal channel
+ * and a suspended muted matte gold sliver.
+ */
+@Composable
+fun IstraqBrandMark(
+    modifier: Modifier = Modifier,
+    capsuleColor: Color = IstraqTheme.colors.textPrimary,
+    accentColor: Color = IstraqTheme.colors.gold,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val scale = minOf(w / 60f, h / 30f)
+        val ox = (w - 60f * scale) / 2f
+        val oy = (h - 30f * scale) / 2f
+
+        fun tx(x: Float): Float = ox + (x - 24f) * scale
+        fun ty(y: Float): Float = oy + (y - 39f) * scale
+
+        val leftPath = Path().apply {
+            moveTo(tx(39f), ty(39f))
+            lineTo(tx(55.5f), ty(39f))
+            lineTo(tx(46.5f), ty(69f))
+            lineTo(tx(39f), ty(69f))
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(
+                    left = tx(24f),
+                    top = ty(39f),
+                    right = tx(54f),
+                    bottom = ty(69f),
+                ),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            close()
+        }
+
+        val rightPath = Path().apply {
+            moveTo(tx(61.5f), ty(39f))
+            lineTo(tx(69f), ty(39f))
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(
+                    left = tx(54f),
+                    top = ty(39f),
+                    right = tx(84f),
+                    bottom = ty(69f),
+                ),
+                startAngleDegrees = -90f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            lineTo(tx(52.5f), ty(69f))
+            close()
+        }
+
+        val sliverPath = Path().apply {
+            moveTo(tx(56.05f), ty(43.5f))
+            lineTo(tx(58.25f), ty(43.5f))
+            lineTo(tx(51.95f), ty(64.5f))
+            lineTo(tx(49.75f), ty(64.5f))
+            close()
+        }
+
+        drawPath(path = leftPath, color = capsuleColor)
+        drawPath(path = rightPath, color = capsuleColor)
+        drawPath(path = sliverPath, color = accentColor)
+    }
+}
+
+

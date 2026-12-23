@@ -33,10 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -81,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.AiProvider
 import com.example.domain.model.ProviderTier
+import com.example.ui.components.IstraqBrandMark
 import com.example.ui.components.IstraqCard
 import com.example.ui.components.IstraqFeedbackBanner
 import com.example.ui.components.IstraqIconBadge
@@ -272,14 +271,22 @@ private fun OnboardingWelcomeStep(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.istraq_wordmark_transparent),
-            contentDescription = stringResource(R.string.app_name),
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxWidth(0.64f)
-                .height(84.dp),
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            IstraqBrandMark(
+                modifier = Modifier
+                    .width(96.dp)
+                    .height(48.dp),
+            )
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                color = c.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+        }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -663,21 +670,21 @@ private fun OnboardingReadyStep(
 
         IstraqCard {
             OnboardingStatusRow(
-                icon = Icons.AutoMirrored.Outlined.MenuBook,
-                title = "المعجم العربي المدمج",
-                subtitle = "جاهز (${uiState.lexiconStatus.bundledEntryCount} مدخل)",
-                tone = if (uiState.lexiconStatus.isSeedLoaded) IstraqTone.SUCCESS else IstraqTone.GOLD,
+                icon = Icons.Outlined.GraphicEq,
+                title = "الصوت المحلي (Vosk)",
+                subtitle = if (uiState.voskReady) "محرك Vosk العربي جاهز دون إنترنت" else "يعمل التفريغ الفوري أو عبر المزوّد النشط",
+                tone = if (uiState.voskReady) IstraqTone.SUCCESS else IstraqTone.INFO,
             )
             OnboardingStatusRow(
-                icon = Icons.Outlined.DocumentScanner,
-                title = "قارئ النصوص (OCR)",
-                subtitle = if (uiState.tessOcrReady) "ara.traineddata جاهز" else "التحليل البصري المباشر جاهز",
-                tone = if (uiState.tessOcrReady) IstraqTone.SUCCESS else IstraqTone.INFO,
+                icon = Icons.Outlined.PhotoCamera,
+                title = "التقاط الشاشة داخل الكبسولة",
+                subtitle = "متاح مباشرة من الكبسولة العائمة مع مناقشة الإجابة",
+                tone = IstraqTone.GOLD,
             )
             OnboardingStatusRow(
                 icon = Icons.Outlined.CloudOff,
                 title = "العمل دون حساب",
-                subtitle = "جميع الميزات المحلية تعمل مباشرة، وتسجيل دخول Google اختياري للمزامنة.",
+                subtitle = "تعمل جميع ميزات التطبيق دون حساب، وتسجيل دخول Google اختياري للمزامنة.",
                 tone = IstraqTone.GOLD,
             )
         }

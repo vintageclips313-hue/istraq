@@ -7,6 +7,4 @@
     <exclude domain="database" path="istraq_memory.db-wal" />
     <exclude domain="file" path="last_crash.txt" />
     <exclude domain="file" path="model_attempts.txt" />
-    <exclude domain="file" path="lexicons/" />
-    <exclude domain="file" path="tessdata/" />
 </full-backup-content>

@@ -7,8 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -23,25 +21,19 @@ import com.example.domain.model.AuthOperationResult
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
-import com.example.domain.model.LexiconStatus
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
 import com.example.domain.model.SessionState
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
-import com.example.domain.model.UserErrorSanitizer
 import com.example.domain.model.VoiceInputMode
-import com.example.domain.model.VoiceQueryResult
 import com.example.domain.sync.SyncPreferences
 import com.example.domain.sync.SyncUiState
 import com.example.domain.usecase.ManageSessionContextUseCase
-import com.example.media.AudioRecorderHelper
-import com.example.media.OfflineArabicSttEngine
 import com.example.service.FloatingAssistantService
 import com.example.service.IstraqAccessibilityService
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -49,8 +41,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 data class PermissionsUiState(
     val hasMic: Boolean = false,
@@ -72,12 +62,14 @@ data class MainUiState(
     val isServiceRunning: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
     val removeHamza: Boolean = false,
-    val isDarkTheme: Boolean = true,
+    val isDarkTheme: Boolean = false,
     val riddlesModeEnabled: Boolean = false,
     val providerTier: ProviderTier = ProviderTier.FREE,
     val selectedProvider: AiProvider = AiProvider.GEMINI,
     val providerApiKeys: Map<AiProvider, String> = emptyMap(),
     val providerModels: Map<AiProvider, String> = emptyMap(),
+    val providerFetchedModels: Map<AiProvider, List<String>> = emptyMap(),
+    val providerModelsFetchedAtMs: Map<AiProvider, Long> = emptyMap(),
     val customBaseUrl: String = "",
     val voiceInputMode: VoiceInputMode = VoiceInputMode.STT_FIRST,
     val screenCaptureMode: ScreenCaptureMode = ScreenCaptureMode.ACCESSIBILITY_FIRST,
@@ -86,7 +78,6 @@ data class MainUiState(
     val pillAlpha: Float = 0.94f,
     val manualTopic: String = PreferencesSnapshot.MODE_AUTO,
     val useGoogleSearch: Boolean = true,
-    val useLocalOcrForImages: Boolean = false,
     val thinkingMode: ThinkingMode = ThinkingMode.AUTO_SMART,
     val autoStopOnSilence: Boolean = true,
     val history: List<HistoryItem> = emptyList(),
@@ -96,19 +87,8 @@ data class MainUiState(
     val importedGuideInstruction: String = "",
     val sessionTurns: List<SessionTurn> = emptyList(),
     val dominantTopic: String = "عام",
-    val lexiconStatus: LexiconStatus = LexiconStatus(),
     val lastCrashLog: String = "",
     val voskReady: Boolean = false,
-    val tessOcrReady: Boolean = false,
-    val isAnalyzingImage: Boolean = false,
-    val imageAnalysisResult: VoiceQueryResult? = null,
-    val streamingImageAnswer: String = "",
-    val hasPendingImage: Boolean = false,
-    val pendingImageBytes: ByteArray? = null,
-    val extraDiscussionImages: List<ByteArray> = emptyList(),
-    val isRecordingDiscussionVoice: Boolean = false,
-    val isRecordingPendingVoice: Boolean = false,
-    val discussionVoiceMessage: String = "",
     val isOnboardingCompleted: Boolean = true,
     val showOnboardingReplay: Boolean = false,
 ) {
@@ -129,46 +109,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val prefsRepo = AppContainer.preferencesRepository
-    private val lexiconRepo = AppContainer.lexiconRepository
     private val crashLogManager = AppContainer.crashLogManager
     private val overlayStateHolder = AppContainer.overlayStateHolder
     private val importGuideUseCase = AppContainer.importQuestionGuideUseCase
     private val memoryJsonUseCase = AppContainer.learnedMemoryJsonUseCase
     private val gateway = AppContainer.voiceAssistantGateway
-    private val processUseCase = AppContainer.processVoiceQuestionUseCase
-    private val ocrEngine = AppContainer.arabicOcrEngine
     private val offlineSttChecker = AppContainer.offlineSttChecker
     val sessionContextUseCase: ManageSessionContextUseCase = AppContainer.sessionContextUseCase
 
     private val _permissions = MutableStateFlow(readPermissions(application))
     private val _lastCrashLog = MutableStateFlow(crashLogManager.readCrashLog())
     private val _voskReady = MutableStateFlow(offlineSttChecker.isVoskModelAvailable())
-    private val _tessOcrReady = MutableStateFlow(ocrEngine.isReady())
-    private val _isAnalyzingImage = MutableStateFlow(false)
-    private val _imageAnalysisResult = MutableStateFlow<VoiceQueryResult?>(null)
-    private val _streamingImageAnswer = MutableStateFlow("")
-    private val _pendingImageBytes = MutableStateFlow<ByteArray?>(null)
-    private val _extraDiscussionImages = MutableStateFlow<List<ByteArray>>(emptyList())
-    private val _isRecordingDiscussionVoice = MutableStateFlow(false)
-    private val _isRecordingPendingVoice = MutableStateFlow(false)
-    private val _discussionVoiceMessage = MutableStateFlow("")
-    private var lastAnalyzedImageBytes: ByteArray? = null
     private val _showOnboardingReplay = MutableStateFlow(false)
-
-    private val discussionSttEngine by lazy { OfflineArabicSttEngine(getApplication()) }
-    private val discussionAudioRecorder by lazy { AudioRecorderHelper(getApplication()) }
-    private var discussionUsingStt: Boolean = false
-    private var pendingUsingStt: Boolean = false
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            ocrEngine.warmUpTrainedDataIfPresent()
-            _tessOcrReady.value = ocrEngine.isReady()
-        }
-    }
 
     private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
+
+    private val _modelsFetchError = MutableStateFlow<String?>(null)
+    val modelsFetchError: StateFlow<String?> = _modelsFetchError.asStateFlow()
 
     val accountSessionState: StateFlow<SessionState> = AppContainer.accountRepository.sessionState
     val accountBackendLabel: String
@@ -203,57 +161,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _permissions,
         overlayStateHolder.isFloatingServiceRunning,
         overlayStateHolder.isAccessibilityConnected,
-        lexiconRepo.status,
         _lastCrashLog,
-    ) { permissions, isRunning, isAccessibility, lexStatus, crashLog ->
+    ) { permissions, isRunning, isAccessibility, crashLog ->
         RuntimeBundle(
             permissions = permissions,
             isRunning = isRunning,
             isAccessibility = isAccessibility || IstraqAccessibilityService.isConnected,
-            lexiconStatus = lexStatus,
             crashLog = crashLog,
-        )
-    }
-
-    private val engineFlagsFlow = combine(
-        _voskReady,
-        _tessOcrReady,
-        _isAnalyzingImage,
-        _imageAnalysisResult,
-        _showOnboardingReplay,
-    ) { voskReady, tessReady, analyzing, imageRes, replay ->
-        EngineBundle(
-            voskReady = voskReady,
-            tessOcrReady = tessReady,
-            isAnalyzingImage = analyzing,
-            imageAnalysisResult = imageRes,
-            showOnboardingReplay = replay,
-        )
-    }
-
-    private val imageDiscussFlow = combine(
-        _pendingImageBytes,
-        _streamingImageAnswer,
-        _extraDiscussionImages,
-        _isRecordingDiscussionVoice,
-        _discussionVoiceMessage,
-    ) { pendingBytes, streaming, extraImages, recordingDiscuss, voiceMsg ->
-        ImageDiscussBundle(
-            pendingBytes = pendingBytes,
-            streamingAnswer = streaming,
-            extraImages = extraImages,
-            isRecordingDiscussion = recordingDiscuss,
-            voiceMessage = voiceMsg,
         )
     }
 
     val uiState: StateFlow<MainUiState> = combine(
         runtimeFlagsFlow,
-        engineFlagsFlow,
-        imageDiscussFlow,
-        _isRecordingPendingVoice,
+        _voskReady,
+        _showOnboardingReplay,
         prefsRepo.state,
-    ) { runtime, engine, imageDiscuss, recordingPending, snapshot ->
+    ) { runtime, voskReady, replay, snapshot ->
         val turns = sessionContextUseCase.sessionTurns.value
         MainUiState(
             permissions = runtime.permissions,
@@ -266,6 +189,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedProvider = snapshot.selectedProvider,
             providerApiKeys = snapshot.providerApiKeys,
             providerModels = snapshot.providerModels,
+            providerFetchedModels = snapshot.providerFetchedModels,
+            providerModelsFetchedAtMs = snapshot.providerModelsFetchedAtMs,
             customBaseUrl = snapshot.customBaseUrl,
             voiceInputMode = snapshot.voiceInputMode,
             screenCaptureMode = snapshot.screenCaptureMode,
@@ -274,7 +199,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pillAlpha = snapshot.pillAlpha,
             manualTopic = snapshot.manualTopic,
             useGoogleSearch = snapshot.useGoogleSearch,
-            useLocalOcrForImages = snapshot.useLocalOcrForImages,
             thinkingMode = snapshot.thinkingMode,
             autoStopOnSilence = snapshot.autoStopOnSilence,
             history = snapshot.history,
@@ -284,21 +208,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedGuideInstruction = snapshot.importedGuideInstruction,
             sessionTurns = turns,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
-            lexiconStatus = runtime.lexiconStatus,
             lastCrashLog = runtime.crashLog,
-            voskReady = engine.voskReady,
-            tessOcrReady = engine.tessOcrReady,
-            isAnalyzingImage = engine.isAnalyzingImage,
-            imageAnalysisResult = engine.imageAnalysisResult,
-            streamingImageAnswer = imageDiscuss.streamingAnswer,
-            hasPendingImage = imageDiscuss.pendingBytes != null && imageDiscuss.pendingBytes.isNotEmpty(),
-            pendingImageBytes = imageDiscuss.pendingBytes,
-            extraDiscussionImages = imageDiscuss.extraImages,
-            isRecordingDiscussionVoice = imageDiscuss.isRecordingDiscussion,
-            isRecordingPendingVoice = recordingPending,
-            discussionVoiceMessage = imageDiscuss.voiceMessage,
+            voskReady = voskReady,
             isOnboardingCompleted = snapshot.isOnboardingCompleted,
-            showOnboardingReplay = engine.showOnboardingReplay,
+            showOnboardingReplay = replay,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -310,24 +223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val permissions: PermissionsUiState,
         val isRunning: Boolean,
         val isAccessibility: Boolean,
-        val lexiconStatus: LexiconStatus,
         val crashLog: String,
-    )
-
-    private data class EngineBundle(
-        val voskReady: Boolean,
-        val tessOcrReady: Boolean,
-        val isAnalyzingImage: Boolean,
-        val imageAnalysisResult: VoiceQueryResult?,
-        val showOnboardingReplay: Boolean,
-    )
-
-    private data class ImageDiscussBundle(
-        val pendingBytes: ByteArray?,
-        val streamingAnswer: String,
-        val extraImages: List<ByteArray>,
-        val isRecordingDiscussion: Boolean,
-        val voiceMessage: String,
     )
 
     private fun buildInitialState(app: Application): MainUiState {
@@ -343,6 +239,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedProvider = snap.selectedProvider,
             providerApiKeys = snap.providerApiKeys,
             providerModels = snap.providerModels,
+            providerFetchedModels = snap.providerFetchedModels,
+            providerModelsFetchedAtMs = snap.providerModelsFetchedAtMs,
             customBaseUrl = snap.customBaseUrl,
             voiceInputMode = snap.voiceInputMode,
             screenCaptureMode = snap.screenCaptureMode,
@@ -351,7 +249,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pillAlpha = snap.pillAlpha,
             manualTopic = snap.manualTopic,
             useGoogleSearch = snap.useGoogleSearch,
-            useLocalOcrForImages = snap.useLocalOcrForImages,
             thinkingMode = snap.thinkingMode,
             autoStopOnSilence = snap.autoStopOnSilence,
             history = snap.history,
@@ -361,10 +258,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedGuideInstruction = snap.importedGuideInstruction,
             sessionTurns = sessionContextUseCase.sessionTurns.value,
             dominantTopic = sessionContextUseCase.getDominantTopic(),
-            lexiconStatus = lexiconRepo.status.value,
             lastCrashLog = crashLogManager.readCrashLog(),
             voskReady = offlineSttChecker.isVoskModelAvailable(),
-            tessOcrReady = ocrEngine.isReady(),
             isOnboardingCompleted = snap.isOnboardingCompleted,
             showOnboardingReplay = false,
         )
@@ -375,7 +270,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         overlayStateHolder.setAccessibilityConnected(IstraqAccessibilityService.isConnected)
         _lastCrashLog.value = crashLogManager.readCrashLog()
         _voskReady.value = offlineSttChecker.isVoskModelAvailable()
-        _tessOcrReady.value = ocrEngine.isReady()
     }
 
     fun completeOnboarding() {
@@ -384,10 +278,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openOnboardingReplay() {
-        viewModelScope.launch(Dispatchers.IO) {
-            ocrEngine.warmUpTrainedDataIfPresent()
-            _tessOcrReady.value = ocrEngine.isReady()
-        }
         _showOnboardingReplay.value = true
     }
 
@@ -398,8 +288,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         customBaseUrl: String,
     ) {
         val snap = prefsRepo.currentSnapshot()
-        val model = snap.providerModels[provider]?.ifBlank { provider.defaultModel }
-            ?: provider.defaultModel
+        val model = if (provider == AiProvider.GEMINI) {
+            snap.providerModels[provider]?.trim().orEmpty()
+        } else {
+            snap.providerModels[provider]?.ifBlank { provider.defaultModel }
+                ?: provider.defaultModel
+        }
         prefsRepo.setProviderTier(tier)
         prefsRepo.saveProviderConfig(
             provider = provider,
@@ -420,380 +314,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCrashLog() {
         crashLogManager.clearCrashLog()
         _lastCrashLog.value = ""
-    }
-
-    fun prepareImageForAnalysis(uri: Uri) {
-        if (_isAnalyzingImage.value) return
-        _imageAnalysisResult.value = null
-        _streamingImageAnswer.value = ""
-        viewModelScope.launch {
-            try {
-                val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImageUri(uri) }
-                if (jpegBytes == null || jpegBytes.isEmpty()) {
-                    _pendingImageBytes.value = null
-                    _imageAnalysisResult.value = VoiceQueryResult(
-                        answer = "تعذر قراءة الصورة المختارة",
-                        topic = "تنبيه",
-                        elapsedMs = 0L,
-                        isError = true,
-                    )
-                    return@launch
-                }
-                _pendingImageBytes.value = jpegBytes
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                crashLogManager.recordNonFatal("MainViewModel.prepareImageForAnalysis", t)
-                _pendingImageBytes.value = null
-                _imageAnalysisResult.value = VoiceQueryResult(
-                    answer = "تعذر قراءة الصورة المختارة",
-                    topic = "تنبيه",
-                    elapsedMs = 0L,
-                    isError = true,
-                    technicalDetails = t.localizedMessage.orEmpty(),
-                )
-            }
-        }
-    }
-
-    fun cancelPendingImage() {
-        _pendingImageBytes.value = null
-        _streamingImageAnswer.value = ""
-    }
-
-    fun submitPendingImage(discussionNote: String) {
-        val jpegBytes = _pendingImageBytes.value ?: return
-        if (_isAnalyzingImage.value) return
-        lastAnalyzedImageBytes = jpegBytes
-        _pendingImageBytes.value = null
-        _isAnalyzingImage.value = true
-        _imageAnalysisResult.value = null
-        _streamingImageAnswer.value = ""
-        viewModelScope.launch {
-            try {
-                val result = processUseCase.processImage(
-                    imageBytes = jpegBytes,
-                    discussionNote = discussionNote.trim(),
-                    onPartialAnswer = { chunk ->
-                        val clean = chunk.trim()
-                        if (clean.isNotEmpty()) {
-                            val removeHamza = prefsRepo.currentSnapshot().removeHamza
-                            _streamingImageAnswer.value = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
-                        }
-                    },
-                )
-                if (!result.isError && result.answer.isNotBlank()) {
-                    copyTextToClipboard(result.answer)
-                }
-                _imageAnalysisResult.value = result
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                crashLogManager.recordNonFatal("MainViewModel.submitPendingImage", t)
-                val snap = prefsRepo.currentSnapshot()
-                val err = UserErrorSanitizer.fromThrowable(
-                    t = t,
-                    providerLabel = snap.selectedProvider.displayNameAr,
-                    modelName = snap.activeModelName,
-                    fallbackMessage = "تعذر تحليل الصورة",
-                )
-                _imageAnalysisResult.value = VoiceQueryResult(
-                    answer = err.userMessage,
-                    topic = "تنبيه",
-                    elapsedMs = 0L,
-                    isError = true,
-                    technicalDetails = err.technicalDetails,
-                )
-            } finally {
-                _streamingImageAnswer.value = ""
-                _isAnalyzingImage.value = false
-            }
-        }
-    }
-
-    fun addExtraDiscussionImage(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImageUri(uri) }
-                if (jpegBytes != null && jpegBytes.isNotEmpty()) {
-                    _extraDiscussionImages.value = (_extraDiscussionImages.value + jpegBytes).take(3)
-                    _discussionVoiceMessage.value = ""
-                } else {
-                    _discussionVoiceMessage.value = "تعذر إرفاق الصورة"
-                }
-            }.onFailure { err ->
-                crashLogManager.recordNonFatal("MainViewModel.addExtraDiscussionImage", err)
-                _discussionVoiceMessage.value = "تعذر إرفاق الصورة"
-            }
-        }
-    }
-
-    fun removeExtraDiscussionImage(index: Int) {
-        val current = _extraDiscussionImages.value
-        if (index in current.indices) {
-            _extraDiscussionImages.value = current.filterIndexed { i, _ -> i != index }
-        }
-    }
-
-    fun togglePendingImageVoiceRecording(onTranscribed: (String) -> Unit) {
-        if (_isRecordingPendingVoice.value) {
-            if (pendingUsingStt) {
-                discussionSttEngine.stopListening()
-            } else {
-                discussionAudioRecorder.cancelAndDelete()
-                _isRecordingPendingVoice.value = false
-            }
-            return
-        }
-        val app = getApplication<Application>()
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            _discussionVoiceMessage.value = "اسمح بصلاحية الميكروفون للتحدث"
-            return
-        }
-        _discussionVoiceMessage.value = ""
-        val snap = prefsRepo.currentSnapshot()
-        val vocabHint = sessionContextUseCase.buildVocabularyHint(
-            learnedTopics = snap.learnedTopics,
-            learnedExamples = snap.learnedExamples,
-            guidePackName = snap.activeGuidePackLabel,
-        )
-        val started = discussionSttEngine.startListening(
-            vocabularyHint = vocabHint,
-            preferVosk = true,
-            onFinalResult = { spokenText ->
-                _isRecordingPendingVoice.value = false
-                pendingUsingStt = false
-                val clean = spokenText.trim()
-                if (clean.isNotEmpty()) onTranscribed(clean)
-            },
-            onError = { errMsg ->
-                _isRecordingPendingVoice.value = false
-                pendingUsingStt = false
-                _discussionVoiceMessage.value = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على الصوت")
-            },
-        )
-        if (started) {
-            pendingUsingStt = true
-            _isRecordingPendingVoice.value = true
-        } else {
-            _discussionVoiceMessage.value = "تعذر تشغيل الميكروفون"
-        }
-    }
-
-    fun toggleDiscussionVoiceRecording() {
-        if (_isAnalyzingImage.value) return
-        if (_isRecordingDiscussionVoice.value) {
-            if (discussionUsingStt) {
-                discussionSttEngine.stopListening()
-            } else {
-                val file = discussionAudioRecorder.stopAndGetFile()
-                _isRecordingDiscussionVoice.value = false
-                if (file != null) {
-                    viewModelScope.launch {
-                        try {
-                            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                            if (bytes.isNotEmpty()) {
-                                discussImageResult(discussionNote = "", audioBytes = bytes)
-                            }
-                        } finally {
-                            discussionAudioRecorder.deleteFile(file)
-                        }
-                    }
-                }
-            }
-            return
-        }
-
-        val app = getApplication<Application>()
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            _discussionVoiceMessage.value = "اسمح بصلاحية الميكروفون للمناقشة الصوتية"
-            return
-        }
-        _discussionVoiceMessage.value = ""
-        val snap = prefsRepo.currentSnapshot()
-        val needsStt = snap.voiceInputMode == VoiceInputMode.STT_FIRST || !snap.selectedProvider.supportsDirectAudio
-        val hasWhisper = snap.whisperCredentials() != null
-
-        if (needsStt && !hasWhisper && discussionSttEngine.isOfflineOrFallbackAvailable()) {
-            val vocabHint = sessionContextUseCase.buildVocabularyHint(
-                learnedTopics = snap.learnedTopics,
-                learnedExamples = snap.learnedExamples,
-                guidePackName = snap.activeGuidePackLabel,
-            )
-            val started = discussionSttEngine.startListening(
-                vocabularyHint = vocabHint,
-                preferVosk = true,
-                onFinalResult = { spokenText ->
-                    discussionUsingStt = false
-                    _isRecordingDiscussionVoice.value = false
-                    val clean = spokenText.trim()
-                    if (clean.isNotEmpty()) {
-                        discussImageResult(discussionNote = clean)
-                    } else {
-                        _discussionVoiceMessage.value = "لم يتم التقاط كلام واضح"
-                    }
-                },
-                onError = { errMsg ->
-                    discussionUsingStt = false
-                    _isRecordingDiscussionVoice.value = false
-                    _discussionVoiceMessage.value = UserErrorSanitizer.classifyRawMessage(errMsg, "تعذر التعرف على الصوت")
-                },
-            )
-            if (started) {
-                discussionUsingStt = true
-                _isRecordingDiscussionVoice.value = true
-                return
-            }
-        }
-
-        discussionUsingStt = false
-        val started = discussionAudioRecorder.startRecording()
-        if (started) {
-            _isRecordingDiscussionVoice.value = true
-        } else {
-            _discussionVoiceMessage.value = "تعذر تشغيل الميكروفون"
-        }
-    }
-
-    fun discussImageResult(discussionNote: String, audioBytes: ByteArray? = null) {
-        val current = _imageAnalysisResult.value ?: return
-        val cleanNote = discussionNote.trim()
-        val extraImgs = _extraDiscussionImages.value
-        val hasAudio = audioBytes != null && audioBytes.isNotEmpty()
-        if (cleanNote.isEmpty() && !hasAudio && extraImgs.isEmpty()) return
-        if (_isAnalyzingImage.value) return
-        _discussionVoiceMessage.value = ""
-        _extraDiscussionImages.value = emptyList()
-        _isAnalyzingImage.value = true
-        _streamingImageAnswer.value = ""
-        viewModelScope.launch {
-            try {
-                val result = processUseCase.discussAnswer(
-                    previousQuestion = current.heard,
-                    previousAnswer = current.answer,
-                    discussionNote = cleanNote,
-                    imageBytes = lastAnalyzedImageBytes,
-                    extraImages = extraImgs,
-                    discussionAudioBytes = audioBytes,
-                    onPartialAnswer = { chunk ->
-                        val clean = chunk.trim()
-                        if (clean.isNotEmpty()) {
-                            val removeHamza = prefsRepo.currentSnapshot().removeHamza
-                            _streamingImageAnswer.value = AppContainer.formatArabicAnswerUseCase(clean, removeHamza)
-                        }
-                    },
-                )
-                if (!result.isError && result.answer.isNotBlank()) {
-                    copyTextToClipboard(result.answer)
-                }
-                _imageAnalysisResult.value = result
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                crashLogManager.recordNonFatal("MainViewModel.discussImageResult", t)
-                val snap = prefsRepo.currentSnapshot()
-                val err = UserErrorSanitizer.fromThrowable(
-                    t = t,
-                    providerLabel = snap.selectedProvider.displayNameAr,
-                    modelName = snap.activeModelName,
-                    fallbackMessage = "تعذر إعادة الإجابة",
-                )
-                _imageAnalysisResult.value = VoiceQueryResult(
-                    answer = err.userMessage,
-                    topic = "تنبيه",
-                    heard = current.heard,
-                    elapsedMs = 0L,
-                    isError = true,
-                    technicalDetails = err.technicalDetails,
-                )
-            } finally {
-                _streamingImageAnswer.value = ""
-                _isAnalyzingImage.value = false
-            }
-        }
-    }
-
-    fun dismissImageAnalysisResult() {
-        discussionSttEngine.cancel()
-        discussionAudioRecorder.cancelAndDelete()
-        _isRecordingDiscussionVoice.value = false
-        _isRecordingPendingVoice.value = false
-        _extraDiscussionImages.value = emptyList()
-        _discussionVoiceMessage.value = ""
-        _imageAnalysisResult.value = null
-        _streamingImageAnswer.value = ""
-        lastAnalyzedImageBytes = null
-    }
-
-    override fun onCleared() {
-        runCatching { discussionSttEngine.release() }
-        runCatching { discussionAudioRecorder.cancelAndDelete() }
-        super.onCleared()
-    }
-
-    fun importTessTrainedDataFromUri(uri: Uri, onComplete: (Result<Boolean>) -> Unit) {
-        viewModelScope.launch {
-            val res = ocrEngine.importTrainedDataFromUri(uri)
-            _tessOcrReady.value = ocrEngine.isReady()
-            onComplete(res)
-        }
-    }
-
-    private fun decodeAndCompressImageUri(uri: Uri): ByteArray? {
-        val resolver = getApplication<Application>().contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > 1400 || bounds.outHeight / sampleSize > 1400) {
-            sampleSize *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val bitmap = resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, decodeOpts)
-        } ?: return null
-
-        return try {
-            val maxSide = maxOf(bitmap.width, bitmap.height)
-            val scaled = if (maxSide > 1400) {
-                val ratio = 1400f / maxSide.toFloat()
-                Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * ratio).toInt().coerceAtLeast(1),
-                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                )
-            } else {
-                bitmap
-            }
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            if (scaled !== bitmap) runCatching { scaled.recycle() }
-            runCatching { bitmap.recycle() }
-            out.toByteArray()
-        } catch (t: Throwable) {
-            runCatching { bitmap.recycle() }
-            throw t
-        }
-    }
-
-    fun importLexiconFromUri(uri: Uri, onComplete: (Result<LexiconStatus>) -> Unit) {
-        val app = getApplication<Application>()
-        viewModelScope.launch {
-            val fileName = resolveFileName(app, uri)
-            val result = lexiconRepo.importFromUri(uri, fileName)
-            onComplete(result)
-        }
-    }
-
-    fun deleteLexicon() {
-        lexiconRepo.deleteLexicon()
     }
 
     fun selectMode(mode: String) {
@@ -927,7 +447,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             AppContainer.cloudSyncEngine?.stopRealtimeListeners()
             val prefsCleared = prefsRepo.clearAllLocalData()
-            runCatching { lexiconRepo.deleteLexicon() }
             runCatching { crashLogManager.clearCrashLog() }
             runCatching { sessionContextUseCase.resetSession() }
             _lastCrashLog.value = crashLogManager.readCrashLog()
@@ -1101,8 +620,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun fetchModels(provider: AiProvider, apiKey: String, customBaseUrl: String) {
         viewModelScope.launch {
             _isFetchingModels.value = true
+            _modelsFetchError.value = null
             val result = gateway.fetchAvailableModels(provider, apiKey, customBaseUrl)
-            _fetchedModels.value = result.getOrDefault(provider.suggestedModels)
+            result.fold(
+                onSuccess = { models ->
+                    val fetchedAtMs = System.currentTimeMillis()
+                    prefsRepo.saveFetchedModels(provider, models, fetchedAtMs)
+                    _fetchedModels.value = models
+                    _modelsFetchError.value = null
+                },
+                onFailure = { err ->
+                    _fetchedModels.value = emptyList()
+                    _modelsFetchError.value = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "تعذر جلب النماذج من المزوّد"
+                },
+            )
             _isFetchingModels.value = false
         }
     }
@@ -1122,6 +654,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearConnectionTest() {
         _connectionTestState.value = ConnectionTestUiState.Idle
+        _modelsFetchError.value = null
         _fetchedModels.value = emptyList()
     }
 
@@ -1139,7 +672,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         removeHamza: Boolean,
         riddlesModeEnabled: Boolean,
         useGoogleSearch: Boolean,
-        useLocalOcrForImages: Boolean,
         thinkingMode: ThinkingMode,
         autoStopOnSilence: Boolean,
         manualTopic: String,
@@ -1159,7 +691,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.setRemoveHamza(removeHamza)
         prefsRepo.setRiddlesModeEnabled(riddlesModeEnabled)
         prefsRepo.setUseGoogleSearch(useGoogleSearch)
-        prefsRepo.setUseLocalOcrForImages(useLocalOcrForImages)
         prefsRepo.setThinkingMode(thinkingMode)
         prefsRepo.setAutoStopOnSilence(autoStopOnSilence)
         prefsRepo.setManualTopic(manualTopic)

@@ -29,9 +29,7 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.HistoryItem
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.LearnedTopic
-import com.example.domain.model.LexiconStatus
 import com.example.domain.model.SessionState
-import com.example.domain.model.VoiceQueryResult
 import com.example.domain.sync.SyncPreferences
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.ui.ConnectionTestUiState
@@ -46,7 +44,6 @@ import com.example.ui.OverlayController
 import com.example.ui.PillState
 import com.example.ui.SettingsScreen
 import com.example.ui.components.AccountSyncAndDiagnosticsSection
-import com.example.ui.components.InlineImageAnalysisCard
 import com.example.ui.components.themeAwareTopicAccent
 import com.example.ui.theme.IstraqTheme
 import org.junit.Assert.assertEquals
@@ -110,11 +107,6 @@ class IstraqPhase2AuditTest {
                     fromFile = true,
                 )
             ),
-            lexiconStatus = LexiconStatus(
-                isLoaded = true,
-                wordCount = 125_400,
-                fileName = "lisan_al_arab_complete_extended_dictionary_database_v4.db",
-            ),
             history = listOf(
                 HistoryItem(
                     topic = "ألغاز",
@@ -140,9 +132,6 @@ class IstraqPhase2AuditTest {
                         onOpenAppInfoSettings = {},
                         onImportGuideClick = {},
                         onClearGuideClick = {},
-                        onImportLexiconClick = {},
-                        onDeleteLexiconClick = {},
-                        onImportTessDataClick = {},
                         onOpenKnowledgeMemory = {},
                         onReplayOnboarding = {},
                         onCopyCrashLog = {},
@@ -152,7 +141,7 @@ class IstraqPhase2AuditTest {
                         onFetchModels = { _, _, _ -> },
                         onTestConnection = { _, _, _, _ -> },
                         onProviderChanged = {},
-                        onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                        onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                         initialTabIndex = 1,
                     )
                 }
@@ -161,8 +150,7 @@ class IstraqPhase2AuditTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_hamza_switch").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("lexicon_status_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("خارجي").assertExists()
+        composeRule.onNodeWithTag("lexicon_status_card").assertDoesNotExist()
         composeRule.onNodeWithText("مخصّص").assertExists()
         composeRule.onNodeWithTag("save_settings_button").assertIsDisplayed()
     }
@@ -172,7 +160,6 @@ class IstraqPhase2AuditTest {
     fun tabletViewport_dashboardNavigationAndCallbacksWorkEndToEnd() {
         var startClicks = 0
         var stopClicks = 0
-        var imageClicks = 0
         var themeToggles = 0
         val contextUseCase = ManageSessionContextUseCase()
 
@@ -190,19 +177,11 @@ class IstraqPhase2AuditTest {
                     snackbarHostState = remember { SnackbarHostState() },
                     onStartFloatingClick = { startClicks++ },
                     onStopFloatingClick = { stopClicks++ },
-                    onAnalyzeImageClick = { imageClicks++ },
-                    onSubmitPendingImage = {},
-                    onCancelPendingImage = {},
-                    onDiscussImageResult = {},
-                    onDismissImageAnalysisResult = {},
                     onRequestMicPermission = {},
                     onRequestOverlayPermission = {},
                     onOpenAccessibilitySettings = {},
                     onOpenAppInfoSettings = {},
                     onImportFileClick = {},
-                    onImportLexiconClick = {},
-                    onDeleteLexiconClick = {},
-                    onImportTessDataClick = {},
                     onExportMemoryClick = {},
                     onImportMemoryClick = {},
                     onSelectMode = {},
@@ -222,7 +201,7 @@ class IstraqPhase2AuditTest {
                     onSaveOnboardingProviderConfig = { _, _, _, _ -> },
                     onFinishOnboarding = {},
                     onReplayOnboarding = {},
-                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     isDarkTheme = false,
                     onToggleTheme = { themeToggles++ },
                 )
@@ -230,10 +209,9 @@ class IstraqPhase2AuditTest {
         }
 
         composeRule.onNodeWithTag("start_floating_button").performClick()
-        composeRule.onNodeWithTag("analyze_image_button").performClick()
+        composeRule.onNodeWithTag("analyze_image_button").assertDoesNotExist()
         composeRule.onNodeWithTag("theme_toggle_button").performClick()
         assertEquals(1, startClicks)
-        assertEquals(1, imageClicks)
         assertEquals(1, themeToggles)
         assertEquals(0, stopClicks)
 
@@ -250,75 +228,6 @@ class IstraqPhase2AuditTest {
         composeRule.onNodeWithTag("settings_back_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("brand_logo").assertIsDisplayed()
-    }
-
-    @Test
-    fun inlineImageAnalysisCard_supportsVoiceTextDiscussionAndErrorCopyMeta() {
-        var submittedNote = ""
-        var copiedError = false
-        var voiceToggled = false
-        val answerResult = VoiceQueryResult(
-            answer = "البحر الأحمر",
-            topic = "جغرافيا",
-            heard = "ما اسم البحر الفاصل بين آسيا وأفريقيا؟",
-            elapsedMs = 890L,
-            isError = false,
-        )
-        val errorResult = VoiceQueryResult(
-            answer = "انتهى حد الطلبات مؤقتاً",
-            topic = "خطأ",
-            elapsedMs = 1230L,
-            isError = true,
-            modelUsed = "gemini-2.5-flash",
-            technicalDetails = "HTTP 429 • gemini-2.5-flash • 1230ms",
-        )
-
-        composeRule.setContent {
-            IstraqTheme(darkTheme = true) {
-                androidx.compose.foundation.layout.Column {
-                    InlineImageAnalysisCard(
-                        result = answerResult,
-                        isUpdating = false,
-                        streamingAnswer = "",
-                        extraImages = emptyList(),
-                        isRecordingVoice = false,
-                        voiceMessage = "",
-                        onCopy = {},
-                        onDiscussSubmit = { submittedNote = it },
-                        onToggleDiscussionVoice = { voiceToggled = true },
-                        onAttachExtraImage = {},
-                        onRemoveExtraImage = {},
-                        onDismiss = {},
-                    )
-                    InlineImageAnalysisCard(
-                        result = errorResult,
-                        isUpdating = false,
-                        streamingAnswer = "",
-                        extraImages = emptyList(),
-                        isRecordingVoice = false,
-                        voiceMessage = "",
-                        onCopy = { copiedError = true },
-                        onDiscussSubmit = {},
-                        onToggleDiscussionVoice = {},
-                        onAttachExtraImage = {},
-                        onRemoveExtraImage = {},
-                        onDismiss = {},
-                    )
-                }
-            }
-        }
-
-        composeRule.onNodeWithTag("inline_discuss_button").performClick()
-        composeRule.onNodeWithTag("inline_discuss_voice_button").performClick()
-        composeRule.onNodeWithTag("inline_discuss_toggle_text_button").performClick()
-        composeRule.onNodeWithTag("inline_discuss_input").performTextInput("اقصد القريب من اليمن")
-        composeRule.onNodeWithTag("inline_discuss_send_button").performClick()
-        assertTrue(voiceToggled)
-        assertEquals("اقصد القريب من اليمن", submittedNote)
-
-        composeRule.onNodeWithTag("inline_error_meta").assertIsDisplayed()
-        composeRule.onNodeWithTag("inline_copy_error_button").performClick()
-        assertTrue(copiedError)
     }
 
     @Test
@@ -616,25 +525,25 @@ class IstraqPhase2AuditTest {
     }
 
     @Test
-    fun themePreference_defaultsToDarkPersistsAcrossRepositoryInstancesAndDoesNotTriggerSync() {
+    fun themePreference_defaultsToWarmIvoryPersistsAcrossRepositoryInstancesAndDoesNotTriggerSync() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("istraq_prefs", Context.MODE_PRIVATE)
         prefs.edit().remove("is_dark_theme").remove("settings_sync_pending").commit()
 
         val firstRepo = com.example.data.PreferencesRepositoryImpl(context)
-        assertTrue("Default theme must remain dark for new users", firstRepo.currentSnapshot().isDarkTheme)
+        assertFalse("Default theme must be Warm Ivory (light) for new users", firstRepo.currentSnapshot().isDarkTheme)
         assertFalse(firstRepo.isSettingsSyncPending())
 
-        firstRepo.setDarkTheme(false)
-        assertFalse(firstRepo.currentSnapshot().isDarkTheme)
+        firstRepo.setDarkTheme(true)
+        assertTrue(firstRepo.currentSnapshot().isDarkTheme)
         assertFalse("Theme toggle must stay local and never mark sync pending", firstRepo.isSettingsSyncPending())
 
         val secondRepo = com.example.data.PreferencesRepositoryImpl(context)
-        assertFalse("Light theme choice must survive cold restart", secondRepo.currentSnapshot().isDarkTheme)
+        assertTrue("Dark theme choice must survive cold restart", secondRepo.currentSnapshot().isDarkTheme)
 
-        secondRepo.setDarkTheme(true)
+        secondRepo.setDarkTheme(false)
         val thirdRepo = com.example.data.PreferencesRepositoryImpl(context)
-        assertTrue("Dark theme choice must survive cold restart", thirdRepo.currentSnapshot().isDarkTheme)
+        assertFalse("Light theme choice must survive cold restart", thirdRepo.currentSnapshot().isDarkTheme)
         assertFalse(thirdRepo.isSettingsSyncPending())
     }
 

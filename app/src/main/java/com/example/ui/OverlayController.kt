@@ -69,7 +69,7 @@ class OverlayController(
     private val camelBold: Typeface =
         ResourcesCompat.getFont(context, R.font.camel_bold) ?: Typeface.DEFAULT_BOLD
     private val secondaryTypeface: Typeface =
-        ResourcesCompat.getFont(context, R.font.zain) ?: Typeface.DEFAULT
+        ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
 
     private var pillView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
@@ -297,7 +297,7 @@ class OverlayController(
         root.addView(micHalf)
 
         val divider = View(context).apply {
-            setBackgroundColor(0x99D4AF37.toInt())
+            setBackgroundColor(0x88C7AB70.toInt())
             layoutParams = LinearLayout.LayoutParams(dp(1), dp(26))
         }
         pillDivider = divider
@@ -476,8 +476,8 @@ class OverlayController(
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xE609090B.toInt())
-            setStroke(dp(1.5f), 0xCCD4AF37.toInt())
+            setColor(0xEC111214.toInt())
+            setStroke(dp(1.5f), 0xB8C7AB70.toInt())
         }
         dismissTargetBg = bg
 
@@ -523,11 +523,11 @@ class OverlayController(
     private fun updateDismissTargetStyle(active: Boolean) {
         dismissTargetBg?.apply {
             if (active) {
-                setColor(0xEB7F1D1D.toInt())
+                setColor(0xEBA63434.toInt())
                 setStroke(dp(2f), OverlayColors.CRIMSON)
             } else {
-                setColor(0xE609090B.toInt())
-                setStroke(dp(1.5f), 0xCCD4AF37.toInt())
+                setColor(0xEC111214.toInt())
+                setStroke(dp(1.5f), 0xB8C7AB70.toInt())
             }
         }
         dismissTargetIcon?.setTextColor(if (active) 0xFFFFFFFF.toInt() else OverlayColors.GOLD_PRIMARY)
@@ -761,7 +761,7 @@ class OverlayController(
             setTextColor(OverlayColors.GOLD_PRIMARY)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(0x26D4AF37)
+                setColor(0x26C7AB70)
             }
         }
         latencyText?.text = ""
@@ -806,7 +806,7 @@ class OverlayController(
             setTextColor(OverlayColors.GOLD_PRIMARY)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(0x1FD4AF37)
+                setColor(0x1FC7AB70)
             }
         }
         latencyText?.apply {
@@ -967,7 +967,7 @@ class OverlayController(
                 background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
                     setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
-                    setStroke(dp(1), 0x66D4AF37.toInt())
+                    setStroke(dp(1), 0x66C7AB70.toInt())
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1464,7 +1464,7 @@ class OverlayController(
             label = "ناقش",
             textColor = OverlayColors.GOLD_PRIMARY,
             bgColor = OverlayColors.OBSIDIAN_SURFACE_SOFT,
-            strokeColor = 0x99D4AF37.toInt(),
+            strokeColor = 0x88C7AB70.toInt(),
             weight = 0.9f,
             textSizeSp = 14f,
         ) {
@@ -1572,7 +1572,7 @@ class OverlayController(
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
-                setStroke(dp(1), 0x99D4AF37.toInt())
+                setStroke(dp(1), 0x88C7AB70.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
                 0,
@@ -1635,7 +1635,7 @@ class OverlayController(
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(OverlayColors.OBSIDIAN_SURFACE_SOFT)
-                setStroke(dp(1), 0x99D4AF37.toInt())
+                setStroke(dp(1), 0x88C7AB70.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
                 0,

@@ -7,7 +7,6 @@ import com.example.data.ai.GatewayRouter
 import com.example.data.ai.GeminiClient
 import com.example.data.ai.OpenAiCompatibleClient
 import com.example.data.ai.WhisperAndGeminiSttEngine
-import com.example.data.lexicon.ArabicLexiconRepositoryImpl
 import com.example.data.riddles.RiddleRulesRepository
 import com.example.data.account.AccountRepositoryImpl
 import com.example.data.account.CloudSyncEngine
@@ -25,7 +24,6 @@ import com.example.domain.usecase.ImportQuestionGuideUseCase
 import com.example.domain.usecase.LearnedMemoryJsonUseCase
 import com.example.domain.usecase.ManageSessionContextUseCase
 import com.example.domain.usecase.ProcessVoiceQuestionUseCase
-import com.example.media.ArabicOcrEngine
 import com.example.media.OfflineArabicSttEngine
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -54,12 +52,6 @@ object AppContainer {
         private set
 
     lateinit var preferencesRepository: PreferencesRepository
-        private set
-
-    lateinit var lexiconRepository: ArabicLexiconRepositoryImpl
-        private set
-
-    lateinit var arabicOcrEngine: ArabicOcrEngine
         private set
 
     lateinit var riddleRulesRepository: RiddleRulesRepository
@@ -100,8 +92,6 @@ object AppContainer {
             val diagnosticLogger: (String) -> Unit = { entry ->
                 crashLogManager.recordDiagnosticLine(entry)
             }
-            lexiconRepository = ArabicLexiconRepositoryImpl(appCtx)
-            arabicOcrEngine = ArabicOcrEngine(appCtx)
             riddleRulesRepository = RiddleRulesRepository(appCtx, onDiagnosticLog = diagnosticLogger)
             offlineSttChecker = OfflineArabicSttEngine(appCtx)
             val repo = PreferencesRepositoryImpl(appCtx)
@@ -138,7 +128,6 @@ object AppContainer {
                 tokenStore = sessionTokenStore,
                 onLocalDataWipe = {
                     val prefsCleared = repo.clearAllLocalData()
-                    runCatching { lexiconRepository.deleteLexicon() }
                     runCatching { crashLogManager.clearCrashLog() }
                     runCatching { sessionContextUseCase.resetSession() }
                     prefsCleared
@@ -168,9 +157,6 @@ object AppContainer {
                 anthropicClient = anthropicClient,
                 sttEngine = sttEngine,
                 letterValidator = arabicLetterValidator,
-                lexiconLookup = { text, kind ->
-                    lexiconRepository.queryForHint(spokenOrTopicText = text, constraintKind = kind)
-                },
                 onDiagnosticLog = diagnosticLogger,
                 nowMs = { SystemClock.elapsedRealtime() },
             )
@@ -180,8 +166,6 @@ object AppContainer {
                 voiceAssistantGateway = voiceAssistantGateway,
                 sessionContextUseCase = sessionContextUseCase,
                 formatArabicAnswerUseCase = formatArabicAnswerUseCase,
-                arabicLexiconRepository = lexiconRepository,
-                ocrTextExtractor = arabicOcrEngine,
                 riddleRulesProvider = riddleRulesRepository,
             )
             initialized = true

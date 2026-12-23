@@ -34,7 +34,6 @@
     <string name="vision_capture_failed">تعذر التقاط صورة الشاشة</string>
     <string name="accessibility_service_label">استراق - لقطة الشاشة السريعة</string>
     <string name="accessibility_service_description">يُستخدم فقط لالتقاط لقطة شاشة فورية لمرة واحدة عند طلب المستخدم لحل السؤال، ولا يقرأ أو يجمع أي بيانات شخصية.</string>
-    <string name="action_analyze_image">تحليل صورة</string>
     <string name="capture_section_title">التقاط الشاشة ومشاركتها</string>
     <string name="advanced_settings_title">إعدادات متقدمة</string>
 </resources>

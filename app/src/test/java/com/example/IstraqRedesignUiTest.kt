@@ -20,6 +20,7 @@ import com.example.ui.OnboardingScreen
 import com.example.ui.SettingsScreen
 import com.example.ui.SplashScreen
 import com.example.ui.theme.IstraqTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -83,19 +84,11 @@ class IstraqRedesignUiTest {
                     snackbarHostState = remember { SnackbarHostState() },
                     onStartFloatingClick = {},
                     onStopFloatingClick = {},
-                    onAnalyzeImageClick = {},
-                    onSubmitPendingImage = {},
-                    onCancelPendingImage = {},
-                    onDiscussImageResult = {},
-                    onDismissImageAnalysisResult = {},
                     onRequestMicPermission = {},
                     onRequestOverlayPermission = {},
                     onOpenAccessibilitySettings = {},
                     onOpenAppInfoSettings = {},
                     onImportFileClick = {},
-                    onImportLexiconClick = {},
-                    onDeleteLexiconClick = {},
-                    onImportTessDataClick = {},
                     onExportMemoryClick = {},
                     onImportMemoryClick = {},
                     onSelectMode = {},
@@ -115,7 +108,7 @@ class IstraqRedesignUiTest {
                     onSaveOnboardingProviderConfig = { _, _, _, _ -> },
                     onFinishOnboarding = {},
                     onReplayOnboarding = {},
-                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     isDarkTheme = false,
                     onToggleTheme = {},
                 )
@@ -125,7 +118,7 @@ class IstraqRedesignUiTest {
         composeRule.onNodeWithTag("api_settings_header").assertIsDisplayed()
         composeRule.onNodeWithTag("brand_logo").assertIsDisplayed()
         composeRule.onNodeWithTag("start_floating_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("analyze_image_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("analyze_image_button").assertDoesNotExist()
         composeRule.onNodeWithTag("compact_status_bar").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_tile_ai").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("quick_tile_memory").performScrollTo().assertIsDisplayed()
@@ -160,9 +153,6 @@ class IstraqRedesignUiTest {
                     onOpenAppInfoSettings = {},
                     onImportGuideClick = {},
                     onClearGuideClick = {},
-                    onImportLexiconClick = {},
-                    onDeleteLexiconClick = {},
-                    onImportTessDataClick = {},
                     onOpenKnowledgeMemory = {},
                     onReplayOnboarding = {},
                     onCopyCrashLog = {},
@@ -176,7 +166,7 @@ class IstraqRedesignUiTest {
                     accountSessionState = activeSession,
                     isGoogleSignInAvailable = true,
                     syncPreferences = SyncPreferences(syncEnabled = true),
-                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     initialTabIndex = 3,
                 )
             }
@@ -188,5 +178,87 @@ class IstraqRedesignUiTest {
         composeRule.onNodeWithTag("cloud_sync_master_toggle").assertExists()
         composeRule.onNodeWithTag("google_sign_out_button").assertExists()
         composeRule.onNodeWithTag("delete_cloud_account_button").assertExists()
+    }
+
+    @Test
+    fun settings_geminiTabShowsOnlyFetchedModelsTimestampAndErrorBannerWithoutFallback() {
+        var testedModel: String? = null
+        composeRule.setContent {
+            IstraqTheme(darkTheme = true) {
+                SettingsScreen(
+                    uiState = MainUiState(
+                        selectedProvider = AiProvider.GEMINI,
+                        isOnboardingCompleted = true,
+                        providerModelsFetchedAtMs = mapOf(AiProvider.GEMINI to 1_760_000_000_000L),
+                    ),
+                    fetchedModels = listOf("gemini-live-alpha", "gemini-live-beta"),
+                    isFetchingModels = false,
+                    connectionTestState = ConnectionTestUiState.Idle,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onBack = {},
+                    onOpenAccessibilitySettings = {},
+                    onOpenAppInfoSettings = {},
+                    onImportGuideClick = {},
+                    onClearGuideClick = {},
+                    onOpenKnowledgeMemory = {},
+                    onReplayOnboarding = {},
+                    onCopyCrashLog = {},
+                    onClearCrashLog = {},
+                    onOpenAiStudioKeyPage = {},
+                    onReadClipboard = { "" },
+                    onFetchModels = { _, _, _ -> },
+                    onTestConnection = { _, _, model, _ -> testedModel = model },
+                    onProviderChanged = {},
+                    modelsFetchError = "تعذّر تحديث القائمة مؤقتاً",
+                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    initialTabIndex = 0,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("models_fetched_timestamp").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("models_fetch_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("gemini-live-alpha").assertExists()
+        composeRule.onNodeWithText("gemini-live-beta").assertExists()
+        composeRule.onNodeWithText("gemini-2.5-flash").assertDoesNotExist()
+        composeRule.onNodeWithTag("test_connection_button").performScrollTo().performClick()
+        assertEquals("", testedModel)
+    }
+
+    @Test
+    fun settings_geminiTabShowsEmptyHintWhenNoLiveModelsFetched() {
+        composeRule.setContent {
+            IstraqTheme(darkTheme = true) {
+                SettingsScreen(
+                    uiState = MainUiState(
+                        selectedProvider = AiProvider.GEMINI,
+                        isOnboardingCompleted = true,
+                    ),
+                    fetchedModels = emptyList(),
+                    isFetchingModels = false,
+                    connectionTestState = ConnectionTestUiState.Idle,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onBack = {},
+                    onOpenAccessibilitySettings = {},
+                    onOpenAppInfoSettings = {},
+                    onImportGuideClick = {},
+                    onClearGuideClick = {},
+                    onOpenKnowledgeMemory = {},
+                    onReplayOnboarding = {},
+                    onCopyCrashLog = {},
+                    onClearCrashLog = {},
+                    onOpenAiStudioKeyPage = {},
+                    onReadClipboard = { "" },
+                    onFetchModels = { _, _, _ -> },
+                    onTestConnection = { _, _, _, _ -> },
+                    onProviderChanged = {},
+                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    initialTabIndex = 0,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gemini_models_empty_hint").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("gemini-2.5-flash").assertDoesNotExist()
     }
 }
