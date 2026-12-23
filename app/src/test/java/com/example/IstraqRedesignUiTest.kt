@@ -108,7 +108,7 @@ class IstraqRedesignUiTest {
                     onSaveOnboardingProviderConfig = { _, _, _, _ -> },
                     onFinishOnboarding = {},
                     onReplayOnboarding = {},
-                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveAllSettings = { _ -> },
                     isDarkTheme = false,
                     onToggleTheme = {},
                 )
@@ -166,7 +166,7 @@ class IstraqRedesignUiTest {
                     accountSessionState = activeSession,
                     isGoogleSignInAvailable = true,
                     syncPreferences = SyncPreferences(syncEnabled = true),
-                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSave = { _ -> },
                     initialTabIndex = 3,
                 )
             }
@@ -210,7 +210,7 @@ class IstraqRedesignUiTest {
                     onTestConnection = { _, _, model, _ -> testedModel = model },
                     onProviderChanged = {},
                     modelsFetchError = "تعذّر تحديث القائمة مؤقتاً",
-                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSave = { _ -> },
                     initialTabIndex = 0,
                 )
             }
@@ -252,7 +252,7 @@ class IstraqRedesignUiTest {
                     onFetchModels = { _, _, _ -> },
                     onTestConnection = { _, _, _, _ -> },
                     onProviderChanged = {},
-                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSave = { _ -> },
                     initialTabIndex = 0,
                 )
             }

@@ -26,10 +26,12 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -137,8 +139,9 @@ class GeminiClient(
                 IllegalArgumentException("أدخل مفتاح Gemini API أولاً لجلب النماذج المتاحة فعلياً لحسابك.")
             )
         }
-        return runCatching {
-            val collected = linkedSetOf<String>()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val collected = linkedSetOf<String>()
             var pageToken: String? = null
             var pages = 0
             do {
@@ -155,7 +158,7 @@ class GeminiClient(
                     .header("x-goog-api-key", cleanKey)
                     .get()
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                httpClient.executeCancellable(req).use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val sanitized = UserErrorSanitizer.fromHttpFailure(
@@ -191,7 +194,8 @@ class GeminiClient(
             if (collected.isEmpty()) {
                 error("لم يُعثر على أي نموذج يدعم generateContent لهذا المفتاح.")
             }
-            collected.toList().sorted()
+                collected.toList().sorted()
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -413,7 +417,7 @@ class GeminiClient(
         thinkingMode: ThinkingMode,
         startMs: Long,
         onPartialText: ((String) -> Unit)?,
-    ): VoiceQueryResult {
+    ): VoiceQueryResult = withContext(Dispatchers.IO) {
         val models = selectedModelOnly(modelName)
         val attemptTrail = mutableListOf<String>()
         var lastThrown: Throwable? = null
@@ -443,7 +447,7 @@ class GeminiClient(
                         onPartialText = onPartialText,
                     )
                 }
-                if (!response.isSuccess && includeSearch && isSearchToolOnlyHttpFailure(response.code, response.body)) {
+                if (!response.isSuccess && includeSearch && GeminiRestSupport.isSearchToolOnlyHttpFailure(response.code, response.body)) {
                     searchDisabledAfterUnsupported = true
                     includeSearch = false
                     attemptTrail.add("$candidateModel -> NO_SEARCH_RETRY (HTTP ${response.code})")
@@ -463,7 +467,7 @@ class GeminiClient(
                 // Single bounded retry with short backoff on 429/503 on the primary model only
                 if (!response.isSuccess && !retriedBusyOnce && idx == 0 && response.code in RETRY_BACKOFF_HTTP_CODES) {
                     retriedBusyOnce = true
-                    val errPreview = extractApiErrorMessage(response.body).take(80)
+                    val errPreview = GeminiRestSupport.extractApiErrorMessage(response.body).take(80)
                     attemptTrail.add("$candidateModel -> HTTP ${response.code}${if (errPreview.isNotEmpty()) " ($errPreview)" else ""} -> BACKOFF_${TRANSIENT_BACKOFF_MS}ms")
                     delay(TRANSIENT_BACKOFF_MS)
                     response = withTimeout(timeoutMs) {
@@ -484,14 +488,14 @@ class GeminiClient(
                     val noteSuffix = if (response.diagnosticNote.isNotBlank()) ", note=${response.diagnosticNote}" else ""
                     attemptTrail.add("$candidateModel -> OK (${attemptMs} ms, search=$includeSearch, think=${thinkingMode.name}$noteSuffix)")
                     logAttempts(attemptTrail)
-                    return mapRestOutcome(
+                    return@withContext mapRestOutcome(
                         outcome = response,
                         elapsedMs = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs),
                         attemptTrail = attemptTrail,
                     )
                 }
 
-                val errPreview = extractApiErrorMessage(response.body).take(90)
+                val errPreview = GeminiRestSupport.extractApiErrorMessage(response.body).take(90)
                 attemptTrail.add("$candidateModel -> HTTP ${response.code}${if (errPreview.isNotEmpty()) " [$errPreview]" else ""} (${attemptMs} ms)")
                 lastOutcome = response
 
@@ -509,14 +513,14 @@ class GeminiClient(
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 attemptTrail.add("$candidateModel -> ${t::class.java.simpleName}: ${SecurityRedactor.truncateAndRedact(t.message, 90)} (${attemptMs} ms)")
                 lastThrown = t
-                if (isNonTransientClientError(t)) break
+                if (GeminiRestSupport.isNonTransientClientError(t)) break
             }
         }
 
         logAttempts(attemptTrail)
         val elapsed = ElapsedTimeFormatter.sanitizeElapsedMs(SystemClock.elapsedRealtime() - startMs)
         if (lastOutcome != null) {
-            return mapRestOutcome(lastOutcome, elapsed, attemptTrail)
+            return@withContext mapRestOutcome(lastOutcome, elapsed, attemptTrail)
         }
         val err = lastThrown ?: IllegalStateException("تعذر الاتصال بخادم Gemini")
         val sanitized = UserErrorSanitizer.fromThrowable(
@@ -525,7 +529,7 @@ class GeminiClient(
             modelName = lastModel,
             elapsedMs = elapsed,
         )
-        return VoiceQueryResult(
+        VoiceQueryResult(
             answer = sanitized.userMessage,
             topic = "تنبيه",
             elapsedMs = elapsed,
@@ -626,7 +630,7 @@ class GeminiClient(
             .header("Connection", "close")
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        httpClient.executeCancellable(request).use { response ->
             val respBody = response.body ?: return RestOutcome(
                 isSuccess = response.isSuccessful,
                 code = response.code,
@@ -645,7 +649,7 @@ class GeminiClient(
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             if (!contentType.contains("event-stream")) {
                 val rawJson = respBody.string()
-                val extracted = extractTextFromGeminiRest(rawJson)
+                val extracted = GeminiRestSupport.extractTextFromGeminiRest(rawJson)
                 if (extracted.embeddedError.isNotBlank()) {
                     return RestOutcome(
                         isSuccess = false,
@@ -683,7 +687,7 @@ class GeminiClient(
                     val dataJson = trimmed.removePrefix("data:").trim()
                     if (dataJson.isEmpty() || dataJson == "[DONE]") continue
                     if (rawFallbackSnippet.isEmpty()) rawFallbackSnippet = dataJson.take(260)
-                    val extracted = extractTextFromGeminiRest(dataJson)
+                    val extracted = GeminiRestSupport.extractTextFromGeminiRest(dataJson)
                     if (extracted.embeddedError.isNotBlank()) {
                         lastEmbeddedError = extracted.embeddedError
                         lastEmbeddedCode = extracted.embeddedErrorCode
@@ -773,63 +777,6 @@ class GeminiClient(
         return parsed
     }
 
-    private data class RestChunkExtract(
-        val text: String = "",
-        val diagnosticNote: String = "",
-        val embeddedError: String = "",
-        val embeddedErrorCode: Int = 0,
-    )
-
-    private fun extractTextFromGeminiRest(responseJson: String): RestChunkExtract {
-        return try {
-            val root = JSONObject(responseJson)
-            val errObj = root.optJSONObject("error")
-            if (errObj != null) {
-                val errCode = errObj.optInt("code", 0)
-                val errMsg = errObj.optString("message", errObj.toString()).trim()
-                return RestChunkExtract(
-                    embeddedError = if (errCode > 0) "HTTP $errCode: $errMsg" else errMsg,
-                    embeddedErrorCode = errCode,
-                )
-            }
-            val candidates = root.optJSONArray("candidates")
-                ?: return RestChunkExtract(diagnosticNote = "no_candidates")
-            if (candidates.length() == 0) {
-                return RestChunkExtract(diagnosticNote = "empty_candidates")
-            }
-            val first = candidates.optJSONObject(0) ?: return RestChunkExtract(diagnosticNote = "null_candidate")
-            val finishReason = first.optString("finishReason", "").trim()
-            val content = first.optJSONObject("content")
-            val parts = content?.optJSONArray("parts")
-            val text = if (parts == null) {
-                ""
-            } else {
-                buildString {
-                    for (i in 0 until parts.length()) {
-                        val part = parts.optJSONObject(i) ?: continue
-                        if (part.optBoolean("thought", false)) continue
-                        val partText = part.optString("text", "")
-                        if (partText.isNotEmpty()) append(partText)
-                    }
-                }
-            }
-            val note = if (finishReason.isNotEmpty() && finishReason != "STOP") "finish=$finishReason" else ""
-            RestChunkExtract(text = text, diagnosticNote = note)
-        } catch (e: Exception) {
-            RestChunkExtract(diagnosticNote = "json_parse:${e::class.java.simpleName}:${e.message.orEmpty().take(60)}")
-        }
-    }
-
-    private fun extractApiErrorMessage(responseBody: String): String {
-        val clean = responseBody.trim()
-        if (clean.isEmpty()) return ""
-        val extracted = runCatching {
-            val err = JSONObject(clean).optJSONObject("error")
-            err?.optString("message", "")?.trim().orEmpty().ifBlank { clean.take(120) }
-        }.getOrDefault(clean.take(120))
-        return SecurityRedactor.truncateAndRedact(extracted, 120)
-    }
-
     private fun logAttempts(trail: List<String>) {
         if (trail.isEmpty()) return
         onAttemptLog?.invoke(SecurityRedactor.redact("Gemini: ${trail.joinToString(" | ")}"))
@@ -838,13 +785,7 @@ class GeminiClient(
     private fun isSearchToolOnlyFailure(e: Exception): Boolean {
         val message = e.message.orEmpty().lowercase()
         if ("app check" in message || isTransientAiFailure(e)) return false
-        return e is FirebaseAIException && SEARCH_TOOL_ERROR_PHRASES.any { it in message }
-    }
-
-    private fun isSearchToolOnlyHttpFailure(code: Int, responseBody: String): Boolean {
-        if (code != 400 && code != 404) return false
-        val lower = responseBody.lowercase()
-        return SEARCH_TOOL_ERROR_PHRASES.any { it in lower }
+        return e is FirebaseAIException && GeminiRestSupport.SEARCH_TOOL_ERROR_PHRASES.any { it in message }
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -862,11 +803,6 @@ class GeminiClient(
             TRANSIENT_SERVER_ERROR_PHRASES.any { it in genericMsg }
     }
 
-    private fun isNonTransientClientError(t: Throwable): Boolean {
-        val msg = t.message.orEmpty().lowercase()
-        return "401" in msg || "403" in msg || "api_key" in msg || "unknownhost" in msg
-    }
-
     companion object {
         private const val TAG = "GeminiClient"
         private const val MAX_MODEL_PAGES = 5
@@ -877,9 +813,6 @@ class GeminiClient(
         private val TRANSIENT_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|500|502|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403|404)\\b")
-        private val SEARCH_TOOL_ERROR_PHRASES = listOf(
-            "google_search", "googlesearch", "grounding", "search tool", "tool not supported", "unsupported",
-        )
         private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
             "unavailable", "overloaded", "high demand", "resource exhausted",
             "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded",

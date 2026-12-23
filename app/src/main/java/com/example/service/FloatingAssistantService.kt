@@ -168,22 +168,12 @@ class FloatingAssistantService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun hasRequiredRuntimePermissions(): Boolean {
-        val hasMic = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasOverlay = Settings.canDrawOverlays(this)
-        return hasMic && hasOverlay
-    }
+    private fun hasRequiredRuntimePermissions(): Boolean =
+        FloatingServiceNotificationHelper.hasRequiredRuntimePermissions(this)
 
     private fun startForegroundCompat(includeMediaProjection: Boolean = false): Boolean {
         if (isServiceDestroyed) return false
-        if (ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!FloatingServiceNotificationHelper.hasMicrophonePermission(this)) {
             return false
         }
         return try {
@@ -1105,56 +1095,19 @@ class FloatingAssistantService : Service() {
     }
 
     private fun copyToClipboard(text: String) {
-        runCatching {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("istraq_answer", text))
-        }
+        FloatingServiceNotificationHelper.copyToClipboard(this, text)
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notif_channel_desc)
-                setShowBadge(false)
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
-        }
+        FloatingServiceNotificationHelper.createNotificationChannel(this, CHANNEL_ID)
     }
 
-    private fun buildNotification(): Notification {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_tile_mic)
-            .setContentTitle(getString(R.string.notif_title))
-            .setContentText(getString(R.string.notif_text))
-            .setContentIntent(contentIntent)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
+    private fun buildNotification(): Notification =
+        FloatingServiceNotificationHelper.buildNotification(this, CHANNEL_ID)
 
     private fun setRunningState(running: Boolean) {
         AppContainer.overlayStateHolder.setFloatingServiceRunning(running)
-        runCatching {
-            TileService.requestListeningState(
-                this,
-                ComponentName(this, IstraqTileService::class.java)
-            )
-        }
+        FloatingServiceNotificationHelper.requestTileRefresh(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

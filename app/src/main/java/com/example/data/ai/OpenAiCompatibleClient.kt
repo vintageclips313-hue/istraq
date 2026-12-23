@@ -134,7 +134,7 @@ class OpenAiCompatibleClient(
         }
 
         return try {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            httpClient.executeCancellable(reqBuilder.build()).use { resp ->
                 val respBody = resp.body
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
@@ -256,7 +256,7 @@ class OpenAiCompatibleClient(
             reqBuilder.header("X-Title", "Istraq Assistant")
         }
         return runCatching {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            httpClient.executeCancellable(reqBuilder.build()).use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
@@ -276,7 +276,7 @@ class OpenAiCompatibleClient(
                 }
                 if (fetched.isEmpty()) provider.suggestedModels else fetched
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun extractDeltaFromChat(chunkJson: String): String {

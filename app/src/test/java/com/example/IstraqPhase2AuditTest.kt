@@ -141,7 +141,7 @@ class IstraqPhase2AuditTest {
                         onFetchModels = { _, _, _ -> },
                         onTestConnection = { _, _, _, _ -> },
                         onProviderChanged = {},
-                        onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                        onSave = { _ -> },
                         initialTabIndex = 1,
                     )
                 }
@@ -202,7 +202,7 @@ class IstraqPhase2AuditTest {
                     onSaveOnboardingProviderConfig = { _, _, _, _ -> },
                     onFinishOnboarding = {},
                     onReplayOnboarding = {},
-                    onSaveAllSettings = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveAllSettings = { _ -> },
                     isDarkTheme = false,
                     onToggleTheme = { themeToggles++ },
                 )

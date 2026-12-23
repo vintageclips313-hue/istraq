@@ -364,26 +364,8 @@ class MainActivity : ComponentActivity() {
                         onReplayOnboarding = { viewModel.openOnboardingReplay() },
                         onToggleRiddlesMode = { enabled -> viewModel.setRiddlesModeEnabled(enabled) },
                         onToggleMultiAnswerMode = { enabled -> viewModel.setMultiAnswerModeEnabled(enabled) },
-                        onSaveAllSettings = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, multiAnswerModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
-                            viewModel.saveAllSettings(
-                                providerTier = providerTier,
-                                provider = provider,
-                                apiKey = key,
-                                modelName = model,
-                                customBaseUrl = baseUrl,
-                                voiceInputMode = voiceMode,
-                                screenCaptureMode = captureMode,
-                                showScreenshotInPill = showShot,
-                                pillScale = pillScale,
-                                pillAlpha = pillAlpha,
-                                removeHamza = removeHamza,
-                                riddlesModeEnabled = riddlesModeEnabled,
-                                multiAnswerModeEnabled = multiAnswerModeEnabled,
-                                useGoogleSearch = useSearch,
-                                thinkingMode = thinkingMode,
-                                autoStopOnSilence = autoStop,
-                                manualTopic = manualTopic,
-                            )
+                        onSaveAllSettings = { draft ->
+                            viewModel.saveSettings(draft)
                         },
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = { viewModel.setDarkTheme(!isDarkTheme) },

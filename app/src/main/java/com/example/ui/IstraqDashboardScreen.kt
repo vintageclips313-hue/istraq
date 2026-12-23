@@ -75,6 +75,7 @@ import com.example.domain.model.AiProvider
 import com.example.domain.model.LearnedExample
 import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
+import com.example.domain.model.SettingsDraft
 import com.example.domain.model.SessionState
 import com.example.domain.model.ThinkingMode
 import com.example.domain.model.VoiceInputMode
@@ -153,25 +154,7 @@ fun IstraqDashboardScreen(
     onReplayOnboarding: () -> Unit,
     onToggleRiddlesMode: (Boolean) -> Unit = {},
     onToggleMultiAnswerMode: (Boolean) -> Unit = {},
-    onSaveAllSettings: (
-        providerTier: ProviderTier,
-        provider: AiProvider,
-        apiKey: String,
-        modelName: String,
-        customBaseUrl: String,
-        voiceInputMode: VoiceInputMode,
-        screenCaptureMode: ScreenCaptureMode,
-        showScreenshotInPill: Boolean,
-        pillScale: Float,
-        pillAlpha: Float,
-        removeHamza: Boolean,
-        riddlesModeEnabled: Boolean,
-        multiAnswerModeEnabled: Boolean,
-        useGoogleSearch: Boolean,
-        thinkingMode: ThinkingMode,
-        autoStopOnSilence: Boolean,
-        manualTopic: String,
-    ) -> Unit,
+    onSaveAllSettings: (SettingsDraft) -> Unit,
     isDarkTheme: Boolean = false,
     onToggleTheme: (() -> Unit)? = null,
 ) {
@@ -257,26 +240,8 @@ fun IstraqDashboardScreen(
             onFetchModels = onFetchModels,
             onTestConnection = onTestConnection,
             onProviderChanged = onClearConnectionTest,
-            onSave = { providerTier, provider, key, model, baseUrl, voiceMode, captureMode, showShot, pillScale, pillAlpha, removeHamza, riddlesModeEnabled, multiAnswerModeEnabled, useSearch, thinkingMode, autoStop, manualTopic ->
-                onSaveAllSettings(
-                    providerTier,
-                    provider,
-                    key,
-                    model,
-                    baseUrl,
-                    voiceMode,
-                    captureMode,
-                    showShot,
-                    pillScale,
-                    pillAlpha,
-                    removeHamza,
-                    riddlesModeEnabled,
-                    multiAnswerModeEnabled,
-                    useSearch,
-                    thinkingMode,
-                    autoStop,
-                    manualTopic,
-                )
+            onSave = { draft ->
+                onSaveAllSettings(draft)
                 showSettingsScreen = false
                 scope.launch { snackbarHostState.showSnackbar("تم حفظ الإعدادات") }
             },

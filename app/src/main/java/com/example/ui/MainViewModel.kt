@@ -24,6 +24,7 @@ import com.example.domain.model.LearnedTopic
 import com.example.domain.model.PreferencesSnapshot
 import com.example.domain.model.ProviderTier
 import com.example.domain.model.ScreenCaptureMode
+import com.example.domain.model.SettingsDraft
 import com.example.domain.model.SessionState
 import com.example.domain.model.SessionTurn
 import com.example.domain.model.ThinkingMode
@@ -657,6 +658,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _connectionTestState.value = ConnectionTestUiState.Idle
         _modelsFetchError.value = null
         _fetchedModels.value = emptyList()
+    }
+
+    fun saveSettings(draft: SettingsDraft) {
+        saveAllSettings(
+            providerTier = draft.providerTier,
+            provider = draft.provider,
+            apiKey = draft.apiKey,
+            modelName = draft.modelName,
+            customBaseUrl = draft.customBaseUrl,
+            voiceInputMode = draft.voiceInputMode,
+            screenCaptureMode = draft.screenCaptureMode,
+            showScreenshotInPill = draft.showScreenshotInPill,
+            pillScale = draft.pillScale,
+            pillAlpha = draft.pillAlpha,
+            removeHamza = draft.removeHamza,
+            riddlesModeEnabled = draft.riddlesModeEnabled,
+            multiAnswerModeEnabled = draft.multiAnswerModeEnabled,
+            useGoogleSearch = draft.useGoogleSearch,
+            thinkingMode = draft.thinkingMode,
+            autoStopOnSilence = draft.autoStopOnSilence,
+            manualTopic = draft.manualTopic,
+        )
     }
 
     fun saveAllSettings(

@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.data.ai.executeCancellable
 import com.example.domain.model.AiProvider
 import com.example.domain.security.InputValidation
 import com.example.domain.security.SecurityRedactor
@@ -64,7 +65,7 @@ class WhisperSttClient(private val httpClient: OkHttpClient) {
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.executeCancellable(request).use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     Log.e(TAG, "Whisper HTTP ${response.code}: ${SecurityRedactor.truncateAndRedact(rawBody, 200)}")
@@ -77,6 +78,8 @@ class WhisperSttClient(private val httpClient: OkHttpClient) {
                     Result.success(text)
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "Whisper request error (${e.javaClass.simpleName})")
             Result.failure(e)

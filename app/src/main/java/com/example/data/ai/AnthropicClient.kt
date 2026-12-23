@@ -100,7 +100,7 @@ class AnthropicClient(
         if (useStream) reqBuilder.header("Accept", "text/event-stream")
 
         return try {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            httpClient.executeCancellable(reqBuilder.build()).use { resp ->
                 val respBody = resp.body
                 val attemptMs = (SystemClock.elapsedRealtime() - attemptStart).coerceAtLeast(0L)
                 if (!resp.isSuccessful) {
